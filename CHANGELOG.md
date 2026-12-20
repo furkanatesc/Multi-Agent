@@ -8,7 +8,28 @@ This file is updated at every **sprint & PR closure**.
 
 ## [Unreleased]
 
-_Nothing yet — next sprint TBD._
+#### Added (Sprint 9 — PR-A — TargetProfile core)
+
+- `src/profiles/` package with 4 profiles (mobile / web / desktop / cli) plus a registry.
+- `docker/Dockerfile.python` (`mobile-agent-python` image).
+- `GET /api/profiles`.
+- `profile` on `POST /api/projects`, run summaries and snapshots, CLI `--profile`, and DB `projects.profile` (migration `002_project_profile`).
+- Profile-templated prompts (`{{placeholder}}`) and a profile-aware Architect (a foreign platform is coerced to the profile default).
+- Per-profile inner-loop and coverage toolchains (including a pytest-cov parser).
+- Per-profile security catalogs (OWASP Mobile 2024 / OWASP Top 10 2021 / CWE Top 25 subset) with runtime-validated categories.
+- Python dependency audit (`requirements*.txt`, `pyproject.toml`).
+- Per-profile demo runs (`build_demo_graph(profile=...)`; `POST /api/projects?mode=demo` honours `profile`).
+
+#### Changed
+
+- `SecurityFinding.owasp_id` renamed to `category_id`, plus a new `catalog` field. The input alias `owasp_id` is still accepted. The mobile security system prompt is unchanged and still names `owasp_id`, while the user-message JSON schema now shows `category_id`.
+- Mobile behaviour is otherwise unchanged (byte-identical prompts, same toolchains and scores).
+
+#### Notes
+
+- The alembic round trip was not run locally (Docker down); CI runs `alembic upgrade head`.
+- The dashboard profile picker is PR-B (React 19 + EVA-UI migration).
+- Test suite at PR-A completion: 363 passed, 1 skipped.
 
 ---
 

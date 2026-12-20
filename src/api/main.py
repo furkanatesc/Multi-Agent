@@ -106,7 +106,9 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
         config = _thread_config(project_id)
         initial = create_initial_state(request, project_id=project_id)
         if mode == "demo":
-            graph = build_demo_graph(delay=app.state.demo_delay)
+            graph = build_demo_graph(
+                delay=app.state.demo_delay, profile=request.profile
+            )
         else:
             graph = real_graph
         record.task = asyncio.create_task(

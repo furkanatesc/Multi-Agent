@@ -14,21 +14,26 @@ gate fires; the deploy gate always fires after the (stub) PASS review. Gates use
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Optional
 
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from src.agents.security.catalogs import CATALOGS
 from src.orchestrator import edges
 from src.orchestrator.hitl import HITLGate
 from src.orchestrator.state import AgentState
+from src.profiles.registry import get_profile
 
 _STUB_COST = 0.01
 
 
-def _make_nodes(delay: float) -> dict[str, Any]:
-    """Build the stub node callables, closing over the per-step ``delay``."""
+def _make_nodes(delay: float, profile: Optional[str] = None) -> dict[str, Any]:
+    """Build the stub node callables, closing over ``delay`` and the profile."""
+    target = get_profile(profile)
+    demo = target.demo
+    catalog_name = CATALOGS[target.security_catalog].name
 
     def _sleep() -> None:
         if delay > 0:
@@ -58,11 +63,11 @@ def _make_nodes(delay: float) -> dict[str, Any]:
             "architect",
             "[architect] demo ADR generated",
             architecture_spec={
-                "project_name": "DemoApp",
-                "tech_stack": {"platform": "react-native"},
-                "summary": "A demo mobile app scaffolded by the mock pipeline.",
+                "project_name": demo.project_name,
+                "tech_stack": {"platform": demo.platform},
+                "summary": demo.summary,
             },
-            platform="react-native",
+            platform=demo.platform,
             status="coding",
             next_agent="coder",
         )
@@ -72,7 +77,7 @@ def _make_nodes(delay: float) -> dict[str, Any]:
         return _msg(
             "coder",
             "[coder] demo module written",
-            source_code={"src/App.tsx": "// demo generated component\n"},
+            source_code=dict(demo.files),
             lint_passed=None,
             tests_passed=None,
             status="inner_loop",
@@ -95,7 +100,8 @@ def _make_nodes(delay: float) -> dict[str, Any]:
         # Force the security HITL gate to fire so the full HITL UI is exercised.
         return _msg(
             "security",
-            "[security] demo scan: score=60, critical finding requires approval",
+            f"[security] demo scan ({catalog_name}): score=60, "
+            "critical finding requires approval",
             security_score=60,
             security_critical=True,
             status="security_scan",
@@ -131,7 +137,7 @@ def _make_nodes(delay: float) -> dict[str, Any]:
         return _msg(
             "test_generator",
             "[test_generator] demo tests generated",
-            source_code={"src/App.test.tsx": "// demo test\n"},
+            source_code=dict(demo.test_files),
             tests_passed=True,
             status="test_generation",
         )
@@ -152,9 +158,7 @@ def _make_nodes(delay: float) -> dict[str, Any]:
         resolution = HITLGate("deploy", persist=False).request(state)
         if resolution.approved:
             return {
-                "messages": [
-                    AIMessage(content="[hitl] deploy approved", name="hitl")
-                ],
+                "messages": [AIMessage(content="[hitl] deploy approved", name="hitl")],
                 "iteration_count": 1,
                 "status": "deploying",
                 "hitl_decision": "approve",
@@ -192,13 +196,15 @@ def _make_nodes(delay: float) -> dict[str, Any]:
     }
 
 
-def build_demo_graph(delay: float = 0.5) -> Any:
+def build_demo_graph(delay: float = 0.5, profile: Optional[str] = None) -> Any:
     """Compile the keyless demo graph (InMemorySaver, stub nodes, real gates).
 
     Args:
         delay: Seconds each stub node sleeps to simulate progress (0 in tests).
+        profile: Target profile id whose demo fixture the stubs emit
+            (``None`` → mobile).
     """
-    nodes = _make_nodes(delay)
+    nodes = _make_nodes(delay, profile)
     builder = StateGraph(AgentState)
     for name, fn in nodes.items():
         builder.add_node(name, fn)

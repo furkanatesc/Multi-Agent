@@ -6,10 +6,12 @@ endpoint. Uses Starlette's ``TestClient`` (no running server).
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.api.main import create_app
 from src.observability import metrics
+from src.profiles.registry import list_profiles
 
 
 def _client() -> TestClient:
@@ -121,6 +123,32 @@ def test_ws_streams_full_demo_run_through_both_gates() -> None:
     assert seen_types.count("hitl_request") == 2  # security + deploy
     assert approvals == 2
     assert seen_types[-1] == "completed"
+
+
+@pytest.mark.parametrize("profile_id", [p.id for p in list_profiles()])
+def test_ws_demo_run_completes_for_each_profile(profile_id: str) -> None:
+    client = _demo_client()
+    pid = client.post(
+        "/api/projects?mode=demo", json={"prompt": "x", "profile": profile_id}
+    ).json()["project_id"]
+
+    seen_types: list[str] = []
+    approvals = 0
+    with client.websocket_connect(f"/api/projects/{pid}/stream") as ws:
+        while True:
+            ev = ws.receive_json()
+            seen_types.append(ev["type"])
+            if ev["type"] == "hitl_request":
+                resp = client.post(
+                    f"/api/hitl/{pid}/approve", json={"decision": "approve"}
+                )
+                assert resp.status_code == 200
+                approvals += 1
+            if ev["type"] == "completed":
+                break
+    assert approvals == 2
+    assert seen_types[-1] == "completed"
+    assert client.get(f"/api/projects/{pid}").json()["profile"] == profile_id
 
 
 def test_snapshot_reports_awaiting_after_first_gate() -> None:
