@@ -21,12 +21,12 @@ from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
 
+from src.profiles.types import Platform as Platform  # re-exported
+from src.profiles.types import ProfileId as ProfileId  # re-exported
+
 # --------------------------------------------------------------------------- #
 # Type aliases
 # --------------------------------------------------------------------------- #
-
-Platform = Literal["react-native", "flutter", "native-ios", "native-android"]
-"""Supported target mobile platforms."""
 
 WorkflowStatus = Literal[
     "pending",
