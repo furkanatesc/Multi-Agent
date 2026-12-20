@@ -5,7 +5,10 @@ when fixes never succeed. Also checks profile selection and that the image is
 ensured before running.
 """
 
+from typing import Optional
 from unittest.mock import MagicMock
+
+import pytest
 
 from src.agents.coder.inner_loop import InnerLoopRunner
 from src.agents.coder.tools import Workspace
@@ -61,6 +64,26 @@ def test_inner_loop_mobile_unknown_platform_falls_back_to_node() -> None:
     assert kwargs["lint_cmd"] == "npm run lint --if-present"
     assert kwargs["test_cmd"] == "npm test --if-present"
     assert kwargs["install_cmd"] == "npm install"
+
+
+@pytest.mark.parametrize("platform", [None, "bogus"])
+@pytest.mark.parametrize("profile", [None, "mobile"])
+def test_inner_loop_mobile_none_or_bogus_platform_uses_node(
+    platform: Optional[str], profile: Optional[str]
+) -> None:
+    # Pins the pre-S9 ``_profile_for(None)`` parity: no/unknown platform under
+    # mobile (explicit or defaulted) resolves to the Node toolchain.
+    docker = _docker_mock()
+    runner = InnerLoopRunner(coder=_coder_returning({}), docker_runner=docker)
+    runner.run({"a.js": "x"}, platform, profile)
+    docker.ensure_image.assert_called_once_with(
+        "mobile-agent-node", "docker/Dockerfile.node"
+    )
+    kwargs = docker.run_checks.call_args.kwargs
+    assert kwargs["image"] == "mobile-agent-node"
+    assert kwargs["install_cmd"] == "npm install"
+    assert kwargs["lint_cmd"] == "npm run lint --if-present"
+    assert kwargs["test_cmd"] == "npm test --if-present"
 
 
 # --------------------------------------------------------------------------- #
