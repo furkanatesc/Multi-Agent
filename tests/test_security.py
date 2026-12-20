@@ -477,3 +477,37 @@ def test_pyproject_audit() -> None:
     broken_notes = [ln for ln in broken.output.splitlines() if ln.startswith("- ")]
     assert len(broken_notes) == 1
     assert "toml" in broken_notes[0].lower()
+
+
+@pytest.mark.parametrize(
+    ("profile", "category", "expected_catalog"),
+    [("mobile", "M1", "owasp-mobile-2024"), ("cli", "CWE-78", "cwe-top25")],
+)
+@pytest.mark.parametrize("junk", ["cwe-top25", "OWASP Mobile Top 10 (2024)"])
+def test_scan_ignores_llm_supplied_catalog(
+    profile: str, category: str, expected_catalog: str, junk: str
+) -> None:
+    # ``catalog`` is agent-stamped, not LLM-facing: a stray (wrong id or display
+    # name) value from the model must be dropped, never crash the run.
+    raw = {**_finding(category), "catalog": junk}
+    agent = _agent_with_scan({"summary": "s", "findings": [raw]})
+    agent.use_profile(profile)
+    report, _ = agent.scan_code({"a.py": "x"})
+    assert [f.catalog for f in report.findings] == [expected_catalog]
+    assert [f.category_id for f in report.findings] == [category]
+
+
+def test_catalog_absent_from_llm_scan_schema() -> None:
+    for catalog_id in CATALOGS:
+        schema = scan_model_for(cast(CatalogId, catalog_id)).model_json_schema()
+        finding_props = schema["$defs"]["SecurityFinding"]["properties"]
+        assert "catalog" not in finding_props
+        assert "category_id" in finding_props
+
+
+def test_pyproject_without_project_table_is_flagged_not_audited() -> None:
+    result = check_dependencies_tool({"pyproject.toml": "[tool.ruff]\nline = 88\n"})
+    notes = [ln for ln in result.output.splitlines() if ln.startswith("- ")]
+    assert len(notes) == 1
+    assert "no [project] table" in notes[0]
+    assert "not audited" in notes[0]

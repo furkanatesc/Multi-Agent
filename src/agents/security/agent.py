@@ -179,14 +179,13 @@ class SecurityAgent(BaseAgent):
     def _build_report(scan: SecurityScan, catalog: Catalog) -> SecurityReport:
         """Derive the gate-critical score/critical flag from the LLM findings.
 
-        Every finding is re-validated as a plain :class:`SecurityFinding`
-        tagged with ``catalog`` (scoring ignores categories entirely).
+        Every LLM :class:`ScanFinding` is re-validated as a
+        :class:`SecurityFinding` stamped with ``catalog`` (the model never
+        supplies it; scoring ignores categories entirely).
         """
         severities = [f.severity for f in scan.findings]
         findings = [
-            SecurityFinding.model_validate(
-                {**f.model_dump(exclude={"catalog"}), "catalog": catalog.id}
-            )
+            SecurityFinding.model_validate({**f.model_dump(), "catalog": catalog.id})
             for f in scan.findings
         ]
         return SecurityReport(

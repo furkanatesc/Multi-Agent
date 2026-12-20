@@ -13,9 +13,11 @@ Two layers, by design:
 ``Severity`` is reused from ``owasp_rules`` and the category ids from
 ``catalogs`` so the agent, the scorer, and the schema agree on the allowed
 values (single source of truth). Findings carry a catalog-neutral
-``category_id`` (an OWASP Mobile ``M9``, an OWASP ``A03``, a ``CWE-78``…) plus
-the ``catalog`` it belongs to; :func:`scan_model_for` builds the LLM-facing
-schema per catalog so the model can only emit that catalog's ids.
+``category_id`` (an OWASP Mobile ``M9``, an OWASP ``A03``, a ``CWE-78``…);
+:func:`scan_model_for` builds the LLM-facing schema per catalog so the model can
+only emit that catalog's ids. The LLM-facing :class:`ScanFinding` has **no**
+``catalog`` field (a stray one from the model is ignored): the agent stamps the
+catalog itself when it builds the final :class:`SecurityFinding`.
 """
 
 from __future__ import annotations
@@ -50,8 +52,8 @@ class _Schema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
-class SecurityFinding(_Schema):
-    """A single security issue located in the generated source."""
+class ScanFinding(_Schema):
+    """LLM-facing security finding: no ``catalog`` (the agent assigns it)."""
 
     category_id: str = Field(
         validation_alias=_CATEGORY_ALIASES, description=_CATEGORY_DESCRIPTION
@@ -66,6 +68,20 @@ class SecurityFinding(_Schema):
     recommendation: Optional[str] = Field(
         default=None, description="Concrete remediation guidance."
     )
+
+    @model_validator(mode="after")
+    def _category_known(self) -> "ScanFinding":
+        """Reject ids that belong to no known catalog."""
+        if not any(self.category_id in c.categories for c in CATALOGS.values()):
+            raise ValueError(
+                f"'{self.category_id}' is not a category of any known catalog"
+            )
+        return self
+
+
+class SecurityFinding(ScanFinding):
+    """A finding in the final report, tagged with the catalog it belongs to."""
+
     catalog: Optional[CatalogId] = Field(
         default=None,
         description="Catalog the category belongs to (set by the agent).",
@@ -73,11 +89,11 @@ class SecurityFinding(_Schema):
 
     @model_validator(mode="after")
     def _category_in_catalog(self) -> "SecurityFinding":
-        """Reject ids outside ``catalog`` (or outside every catalog if unset)."""
-        pools = [CATALOGS[self.catalog]] if self.catalog else CATALOGS.values()
-        if not any(self.category_id in c.categories for c in pools):
-            scope = self.catalog or "any known catalog"
-            raise ValueError(f"'{self.category_id}' is not a category of {scope}")
+        """Reject ids outside ``catalog`` (when set)."""
+        if self.catalog and self.category_id not in CATALOGS[self.catalog].categories:
+            raise ValueError(
+                f"'{self.category_id}' is not a category of {self.catalog}"
+            )
         return self
 
 
@@ -87,7 +103,7 @@ class SecurityScan(_Schema):
     summary: str = Field(
         description="One-paragraph summary of the code's security posture."
     )
-    findings: list[SecurityFinding] = Field(
+    findings: list[ScanFinding] = Field(
         default_factory=list,
         description="Every finding; an empty list means no issues were found.",
     )
@@ -112,12 +128,13 @@ def scan_model_for(catalog: CatalogId) -> type[SecurityScan]:
 
     Built at runtime with ``create_model`` so each finding's ``category_id`` is
     a ``Literal`` of that catalog's ids (and the JSON schema shown to the model
-    enumerates them). Cached per catalog.
+    enumerates them). Findings derive from :class:`ScanFinding`, so the schema
+    carries no ``catalog`` field. Cached per catalog.
     """
     ids: Any = Literal[tuple(CATALOGS[catalog].categories)]
     finding_model = create_model(
         "SecurityFinding",
-        __base__=SecurityFinding,
+        __base__=ScanFinding,
         category_id=(
             ids,
             Field(

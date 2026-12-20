@@ -177,7 +177,7 @@ def _audit_pyproject(content: str) -> list[str]:
 
     project = data.get("project")
     if not isinstance(project, dict):
-        return []
+        return ["pyproject.toml has no [project] table; dependencies not audited."]
     groups: list[tuple[str, object]] = [("dependencies", project.get("dependencies"))]
     optional = project.get("optional-dependencies")
     if isinstance(optional, dict):
