@@ -161,3 +161,38 @@ def test_resolve_when_not_awaiting_returns_409() -> None:
                 break
     resp = client.post(f"/api/hitl/{pid}/approve", json={"decision": "approve"})
     assert resp.status_code == 409
+
+
+def test_get_profiles_lists_four_in_order() -> None:
+    body = _client().get("/api/profiles").json()
+    profiles = body["profiles"]
+    assert [p["id"] for p in profiles] == ["mobile", "web", "desktop", "cli"]
+    mobile = profiles[0]
+    assert mobile["default_platform"] == "react-native"
+    assert [p["id"] for p in mobile["platforms"]] == [
+        "react-native",
+        "flutter",
+        "native-ios",
+        "native-android",
+    ]
+    assert all(p["label"] for p in mobile["platforms"])
+    assert {"display_name", "description"} <= set(mobile)
+
+
+def test_start_rejects_mismatched_profile_platform() -> None:
+    client = _demo_client()
+    resp = client.post(
+        "/api/projects?mode=demo",
+        json={"prompt": "x", "profile": "web", "platform": "flutter"},
+    )
+    assert resp.status_code == 422
+
+
+def test_start_without_profile_is_mobile() -> None:
+    client = _demo_client()
+    pid = client.post("/api/projects?mode=demo", json={"prompt": "x"}).json()[
+        "project_id"
+    ]
+    runs = client.get("/api/projects").json()["runs"]
+    assert next(r for r in runs if r["project_id"] == pid)["profile"] == "mobile"
+    assert client.get(f"/api/projects/{pid}").json()["profile"] == "mobile"

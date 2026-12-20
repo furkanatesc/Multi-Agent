@@ -36,10 +36,12 @@ from src.orchestrator.graph import build_graph
 from src.orchestrator.state import (
     AgentResponse,
     Platform,
+    ProfileId,
     UserRequest,
     build_response,
     create_initial_state,
 )
+from src.profiles.registry import get_profile
 
 
 @dataclass(frozen=True)
@@ -82,7 +84,11 @@ def check_environment() -> EnvReport:
     return EnvReport(has_llm_key=has_key, docker_up=docker_up)
 
 
-def run(prompt: str, platform: Optional[Platform] = None) -> AgentResponse:
+def run(
+    prompt: str,
+    platform: Optional[Platform] = None,
+    profile: ProfileId = "mobile",
+) -> AgentResponse:
     """Invoke the full pipeline once and return the boundary response.
 
     The pipeline now contains HITL gates that pause the graph via ``interrupt``;
@@ -94,13 +100,16 @@ def run(prompt: str, platform: Optional[Platform] = None) -> AgentResponse:
     Args:
         prompt: The natural-language app idea.
         platform: Optional target platform hint.
+        profile: Target profile (defaults to mobile).
 
     Returns:
         The validated :class:`AgentResponse` snapshot of the final state.
     """
     graph = build_graph(checkpointer=get_memory_checkpointer())
     config = {"configurable": {"thread_id": str(uuid4())}}
-    initial = create_initial_state(UserRequest(prompt=prompt, platform=platform))
+    initial = create_initial_state(
+        UserRequest(prompt=prompt, platform=platform, profile=profile)
+    )
     logger.info("Pipeline run starting", platform=platform)
 
     result = graph.invoke(initial, config=config)
@@ -127,7 +136,21 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
         default=None,
         help="Optional target platform hint.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--profile",
+        choices=list(get_args(ProfileId)),
+        default="mobile",
+        help="Target profile (default: mobile).",
+    )
+    args = parser.parse_args(argv)
+    if args.platform is not None:
+        allowed = get_profile(args.profile).platform_ids()
+        if args.platform not in allowed:
+            parser.error(
+                f"--platform '{args.platform}' is not valid for --profile "
+                f"'{args.profile}' (expected one of {list(allowed)})"
+            )
+    return args
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -142,7 +165,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for note in env.warnings():
         print(f"WARNING: {note}", file=sys.stderr)
 
-    response = run(args.prompt, args.platform)
+    response = run(args.prompt, args.platform, args.profile)
 
     print("\n=== Pipeline result ===")
     print(f"status        : {response.status}")

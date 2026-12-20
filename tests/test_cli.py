@@ -105,3 +105,9 @@ def test_main_exits_when_no_llm_key(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *a, **k: pytest.fail("run() should not be called without a key"),
     )
     assert main(["--prompt", "an app"]) == 1
+
+
+def test_cli_rejects_mismatched_profile_platform() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["-p", "x", "--profile", "web", "--platform", "flutter"])
+    assert exc.value.code == 2

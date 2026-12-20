@@ -116,3 +116,17 @@ def test_build_response_handles_partial_state() -> None:
     assert resp.total_cost_usd == 0.0
     assert resp.source_code == {}
     assert resp.project_id is None
+
+
+def test_user_request_defaults_profile_to_mobile() -> None:
+    assert UserRequest(prompt="x").profile == "mobile"
+
+
+def test_user_request_rejects_platform_outside_profile() -> None:
+    with pytest.raises(ValidationError, match="web.*flutter|flutter.*web"):
+        UserRequest(prompt="x", profile="web", platform="flutter")
+
+
+def test_initial_state_carries_profile() -> None:
+    req = UserRequest(prompt="x", profile="cli", platform="python-typer")
+    assert create_initial_state(req)["profile"] == "cli"
