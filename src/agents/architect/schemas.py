@@ -40,7 +40,7 @@ class TechStack(_Schema):
         description="Target platform (must be one of the selected profile's platforms)."
     )
     language: str = Field(description="Primary language, e.g. TypeScript or Dart.")
-    framework: str = Field(description="Primary UI or application framework.")
+    framework: str = Field(description="UI framework, e.g. React Native or Flutter.")
     state_management: str = Field(
         description="State management approach, e.g. Redux Toolkit or Riverpod."
     )
