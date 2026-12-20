@@ -275,3 +275,22 @@ def test_run_proceeds_when_docker_unavailable(
         {"source_code": {"src/auth.ts": "x"}, "platform": "react-native"}
     )
     assert update["tests_passed"] is True  # cannot verify offline; proceed
+
+
+def test_test_kind_literal_matches_profile_test_kinds() -> None:
+    # Spec §8 drift guard: every kind a profile declares is a valid TestKind and
+    # every TestKind is used by some platform (flutter keeps "widget" alive).
+    from typing import get_args
+
+    from src.agents.test_generator.schemas import TestKind
+    from src.profiles import list_profiles
+    from src.profiles.types import TestKindId
+
+    declared = {
+        kind
+        for profile in list_profiles()
+        for spec in profile.platforms
+        for kind in spec.test_kinds
+    }
+    assert set(get_args(TestKind)) == declared
+    assert set(get_args(TestKindId)) == set(get_args(TestKind))

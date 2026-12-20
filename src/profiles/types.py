@@ -22,6 +22,9 @@ Platform = Literal[
 CatalogId = Literal["owasp-mobile-2024", "owasp-top10-2021", "cwe-top25"]
 """Security checklist catalog identifiers."""
 
+TestKindId = Literal["unit", "widget", "integration"]
+"""Kinds of generated tests a platform asks for (widget ≈ component/UI tests)."""
+
 CoverageFormat = Literal["default", "pytest-cov"]
 """How coverage output is parsed."""
 
@@ -57,7 +60,7 @@ class PlatformSpec:
     id: Platform
     label: str
     toolchain: Toolchain
-    test_kinds: tuple[str, ...]
+    test_kinds: tuple[TestKindId, ...]
     layout: Optional[Layout] = None
     layout_aliases: tuple[str, ...] = ()
     signals: tuple[str, ...] = ()

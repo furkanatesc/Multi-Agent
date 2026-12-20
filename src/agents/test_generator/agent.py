@@ -21,7 +21,7 @@ from typing import Any, Optional
 from langchain_core.messages import AIMessage
 
 from src.agents.base import BaseAgent
-from src.agents.test_generator.schemas import TestSuite
+from src.agents.test_generator.schemas import TestKind, TestSuite
 from src.agents.test_generator.tools import (
     CodeStructure,
     CoverageResult,
@@ -157,7 +157,7 @@ class TestGeneratorAgent(BaseAgent):
     def _generate(
         self,
         files: dict[str, str],
-        kinds: list[str],
+        kinds: list[TestKind],
         toolchain: Optional[Toolchain] = None,
     ) -> tuple[TestSuite, float]:
         """Ask the LLM for a structured :class:`TestSuite` of the given kinds."""
