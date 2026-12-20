@@ -23,6 +23,7 @@ This file is updated at every **sprint & PR closure**.
 #### Changed
 
 - `SecurityFinding.owasp_id` renamed to `category_id`, plus a new `catalog` field. The input alias `owasp_id` is still accepted. The mobile security system prompt is unchanged and still names `owasp_id`, while the user-message JSON schema now shows `category_id`.
+- The demo run's security message now names the catalog (e.g. "demo scan (OWASP Mobile 2024)"), including for mobile.
 - Mobile behaviour is otherwise unchanged (byte-identical prompts, same toolchains and scores).
 
 #### Notes
