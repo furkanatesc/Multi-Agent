@@ -13,24 +13,27 @@ This file is updated at every **sprint & PR closure**.
 - `src/profiles/` package with 4 profiles (mobile / web / desktop / cli) plus a registry.
 - `docker/Dockerfile.python` (`mobile-agent-python` image).
 - `GET /api/profiles`.
-- `profile` on `POST /api/projects`, run summaries and snapshots, CLI `--profile`, and DB `projects.profile` (migration `002_project_profile`).
-- Profile-templated prompts (`{{placeholder}}`) and a profile-aware Architect (a foreign platform is coerced to the profile default).
+- `profile` on `POST /api/projects`, run summaries and snapshots, CLI `--profile`, and DB `projects.profile` (migration `002_project_profile`; column only, not yet written — no code persists Project rows yet).
+- Profile-templated prompts (`{{placeholder}}`) and a profile-aware Architect (a foreign or unknown platform is coerced to the profile default with a logged warning, before the folder-structure backfill).
 - Per-profile inner-loop and coverage toolchains (including a pytest-cov parser).
 - Per-profile security catalogs (OWASP Mobile 2024 / OWASP Top 10 2021 / CWE Top 25 subset) with runtime-validated categories.
-- Python dependency audit (`requirements*.txt`, `pyproject.toml`).
+- Python dependency audit (`requirements*.txt`, `pyproject.toml`; a `pyproject.toml` without a `[project]` table is reported as not audited).
 - Per-profile demo runs (`build_demo_graph(profile=...)`; `POST /api/projects?mode=demo` honours `profile`).
 
 #### Changed
 
-- `SecurityFinding.owasp_id` renamed to `category_id`, plus a new `catalog` field. The input alias `owasp_id` is still accepted. The mobile security system prompt is unchanged and still names `owasp_id`, while the user-message JSON schema now shows `category_id`.
+- `SecurityFinding.owasp_id` renamed to `category_id`. The input alias `owasp_id` is still accepted. The mobile security system prompt is unchanged and still names `owasp_id`, while the user-message JSON schema now shows `category_id` (enumerating the catalog's ids). Report findings gain a `catalog` field stamped by the agent; it is not part of the LLM-facing scan schema, and a stray `catalog` key from the model is ignored.
+- `PlatformSpec.test_kinds` is typed against a single `TestKindId` literal that the Test Generator's `TestKind` aliases (drift-guarded in tests).
 - The demo run's security message now names the catalog (e.g. "demo scan (OWASP Mobile 2024)"), including for mobile.
-- Mobile behaviour is otherwise unchanged (byte-identical prompts, same toolchains and scores).
+- Mobile Architect: the user-message ADR JSON schema now lists all 7 platforms in `tech_stack.platform` (the global `Platform` union) with the new description "Target platform (must be one of the selected profile's platforms)."
+- Mobile Architect (accepted parity exception): a platform outside the profile or outside the `Platform` literal (e.g. `"react"`) used to fail the run with `AgentOutputError`; it is now coerced to `react-native` with a logged warning.
+- Mobile behaviour is otherwise unchanged (byte-identical system prompts, same toolchains and scores).
 
 #### Notes
 
 - The alembic round trip was not run locally (Docker down); CI runs `alembic upgrade head`.
 - The dashboard profile picker is PR-B (React 19 + EVA-UI migration).
-- Test suite at PR-A completion: 363 passed, 1 skipped.
+- Test suite at PR-A completion: 379 passed, 1 skipped.
 
 ---
 
