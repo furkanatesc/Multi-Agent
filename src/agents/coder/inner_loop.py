@@ -86,6 +86,7 @@ class InnerLoopRunner:
             and the accumulated self-fix cost.
         """
         toolchain = get_profile(profile).spec_for(platform).toolchain
+        self.coder.use_profile(profile)
         self.docker.ensure_image(toolchain.image, toolchain.dockerfile)
 
         current = dict(files)

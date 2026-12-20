@@ -22,7 +22,6 @@ into the same :class:`LiteLLMClient`.
 from __future__ import annotations
 
 import json
-from functools import lru_cache
 from typing import Any, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -31,21 +30,20 @@ from langgraph.prebuilt import create_react_agent
 from src.agents.base import BaseAgent
 from src.agents.coder.schemas import GeneratedModule, SelfFixResult
 from src.agents.coder.tools import Workspace, make_file_tools
-from src.core.config import settings
 from src.core.logging import logger
 from src.integrations.litellm_chat_model import LiteLLMChatModel
 from src.integrations.litellm_client import LiteLLMClient
 from src.orchestrator.state import AgentState
+from src.profiles import get_profile
+from src.profiles.prompts import render_prompt
 
 # Cap tool-loop iterations so a misbehaving model can't run unbounded.
 _RECURSION_LIMIT = 50
 
 
-@lru_cache(maxsize=1)
-def _load_system_prompt() -> str:
-    """Load (and cache) the Coder system prompt from config/prompts/."""
-    path = settings.BASE_DIR / "config" / "prompts" / "coder_system.md"
-    return path.read_text(encoding="utf-8")
+def _load_system_prompt(profile_id: Optional[str] = None) -> str:
+    """Render the Coder system prompt for ``profile_id`` (None -> mobile)."""
+    return render_prompt("coder", get_profile(profile_id))
 
 
 class CoderAgent(BaseAgent):
@@ -61,8 +59,17 @@ class CoderAgent(BaseAgent):
         temperature: Optional[float] = None,
     ) -> None:
         super().__init__(client)
+        self._prompt_override = system_prompt or None
         self._system_prompt = system_prompt or _load_system_prompt()
         self._temperature = temperature
+
+    def use_profile(self, profile_id: Optional[str]) -> None:
+        """Render the system prompt for ``profile_id`` (None -> mobile).
+
+        An explicit ``system_prompt`` passed to the constructor always wins.
+        """
+        if self._prompt_override is None:
+            self._system_prompt = _load_system_prompt(profile_id)
 
     # --- public API (per sprint plan) ------------------------------------- #
 
@@ -129,6 +136,7 @@ class CoderAgent(BaseAgent):
         build on prior files), resets the inner-loop lint/test flags, and routes
         to the inner-loop check.
         """
+        self.use_profile(state.get("profile"))
         spec = state.get("architecture_spec") or {}
         prompt = state.get("prompt", "") or ""
         workspace = Workspace(state.get("source_code"))

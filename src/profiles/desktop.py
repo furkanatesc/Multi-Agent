@@ -28,6 +28,36 @@ _GENERIC_LAYOUT = Layout(
     ),
 )
 
+# Spec §5.4: tests must run without a display, so logic stays out of Electron APIs.
+_NO_DISPLAY_RULE = (
+    "Keep testable logic out of Electron APIs: put business logic in plain "
+    "TypeScript modules that never import `electron`, so tests run under Vitest "
+    "without a display (no Xvfb, no GUI)."
+)
+_PROMPT_VARS = {
+    "app_kind": "desktop applications",
+    "platform_selection": (
+        "- **Electron** — the only platform in this profile: a TypeScript desktop\n"
+        "  app with main, preload and renderer processes. Select `electron`."
+    ),
+    "state_management_examples": (
+        "e.g. Zustand or Redux Toolkit in the renderer, with typed IPC to the "
+        "main process"
+    ),
+    "platform_ids": "`electron`",
+    "path_examples": "`src/main/index.ts`, `src/renderer/App.tsx`",
+    "scaffold_examples": "`package.json`, `tsconfig.json`, `electron-builder.yml`",
+    "coder_extra_rules": "\n6. " + _NO_DISPLAY_RULE,
+    "widget_test_kind": "",
+    "test_framework_conventions": (
+        "- **Electron / TypeScript** — Vitest. Test files live next to source as\n"
+        "  `*.test.ts(x)` or under `__tests__/`. Use `describe`/`it`/`expect`.\n"
+        "- Never launch Electron in tests: mock the `electron` module and test the\n"
+        "  plain TypeScript logic directly, so tests run without a display\n"
+        "  (no Xvfb, no GUI)."
+    ),
+}
+
 DESKTOP_PROFILE = TargetProfile(
     id="desktop",
     display_name="Desktop",
@@ -46,7 +76,7 @@ DESKTOP_PROFILE = TargetProfile(
     generic_layout=_GENERIC_LAYOUT,
     layout_priority=("electron",),
     security_catalog="owasp-top10-2021",
-    prompt_vars={},
+    prompt_vars=_PROMPT_VARS,
     demo=DemoFixture(
         project_name="DemoDesktop",
         platform="electron",

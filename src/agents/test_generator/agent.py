@@ -34,6 +34,7 @@ from src.integrations.docker_runner import DockerError, DockerRunner
 from src.integrations.litellm_client import LiteLLMClient
 from src.orchestrator.state import AgentState
 from src.profiles import get_profile
+from src.profiles.prompts import render_prompt
 from src.profiles.types import Toolchain
 
 # Coverage target (also stated in the prompt); overridable via guardrails.yaml.
@@ -42,11 +43,9 @@ _DEFAULT_TARGET_COVERAGE = 70.0
 _MAX_PROMPT_CHARS = 24_000
 
 
-@lru_cache(maxsize=1)
-def _load_system_prompt() -> str:
-    """Load (and cache) the Test Generator system prompt from config/prompts/."""
-    path = settings.BASE_DIR / "config" / "prompts" / "test_generator_system.md"
-    return path.read_text(encoding="utf-8")
+def _load_system_prompt(profile_id: Optional[str] = None) -> str:
+    """Render the Test Generator system prompt for ``profile_id`` (None -> mobile)."""
+    return render_prompt("test_generator", get_profile(profile_id))
 
 
 @lru_cache(maxsize=1)
@@ -69,6 +68,7 @@ class TestGeneratorAgent(BaseAgent):
         target_coverage: Optional[float] = None,
     ) -> None:
         super().__init__(client)
+        self._prompt_override = system_prompt or None
         self._system_prompt = system_prompt or _load_system_prompt()
         self._docker_runner = docker_runner
         self.target_coverage = float(
@@ -76,6 +76,14 @@ class TestGeneratorAgent(BaseAgent):
             if target_coverage is not None
             else settings.guardrails.get("min_test_coverage", _DEFAULT_TARGET_COVERAGE)
         )
+
+    def use_profile(self, profile_id: Optional[str]) -> None:
+        """Render the system prompt for ``profile_id`` (None -> mobile).
+
+        An explicit ``system_prompt`` passed to the constructor always wins.
+        """
+        if self._prompt_override is None:
+            self._system_prompt = _load_system_prompt(profile_id)
 
     # --- public API (per sprint plan) ------------------------------------- #
 
@@ -102,6 +110,7 @@ class TestGeneratorAgent(BaseAgent):
         state reducer) and sets ``tests_passed`` from the coverage check when it
         could run, else leaves the pipeline flowing.
         """
+        self.use_profile(state.get("profile"))
         files = state.get("source_code") or {}
         spec = get_profile(state.get("profile")).spec_for(state.get("platform"))
         toolchain = spec.toolchain

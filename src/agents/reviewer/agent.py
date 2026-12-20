@@ -33,21 +33,20 @@ from src.agents.reviewer.schemas import (
     ReviewComment,
     ReviewReport,
 )
-from src.core.config import settings
 from src.core.logging import logger
 from src.integrations.github_client import GitHubClient
 from src.integrations.litellm_client import LiteLLMClient
 from src.orchestrator.state import AgentState
+from src.profiles import get_profile
+from src.profiles.prompts import render_prompt
 
 # Cap how much source we inline into the prompt (defensive token budget).
 _MAX_PROMPT_CHARS = 24_000
 
 
-@lru_cache(maxsize=1)
-def _load_system_prompt() -> str:
-    """Load (and cache) the Reviewer system prompt from config/prompts/."""
-    path = settings.BASE_DIR / "config" / "prompts" / "reviewer_system.md"
-    return path.read_text(encoding="utf-8")
+def _load_system_prompt(profile_id: Optional[str] = None) -> str:
+    """Render the Reviewer system prompt for ``profile_id`` (None -> mobile)."""
+    return render_prompt("reviewer", get_profile(profile_id))
 
 
 @lru_cache(maxsize=1)
@@ -74,7 +73,16 @@ class ReviewerAgent(BaseAgent):
         system_prompt: Optional[str] = None,
     ) -> None:
         super().__init__(client)
+        self._prompt_override = system_prompt or None
         self._system_prompt = system_prompt or _load_system_prompt()
+
+    def use_profile(self, profile_id: Optional[str]) -> None:
+        """Render the system prompt for ``profile_id`` (None -> mobile).
+
+        An explicit ``system_prompt`` passed to the constructor always wins.
+        """
+        if self._prompt_override is None:
+            self._system_prompt = _load_system_prompt(profile_id)
 
     # --- public API (per sprint plan) ------------------------------------- #
 
@@ -173,6 +181,7 @@ class ReviewerAgent(BaseAgent):
         ``outer_loop_count`` so the downstream ``review_decision`` edge can route
         (approve→deploy, reject→coder, escalate→END once the outer cap is hit).
         """
+        self.use_profile(state.get("profile"))
         files = state.get("source_code") or {}
         report, cost = self.review_code(files)
         outer = int(state.get("outer_loop_count", 0)) + 1

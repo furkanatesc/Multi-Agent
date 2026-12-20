@@ -81,6 +81,46 @@ _REACT_NATIVE_SIGNALS = (
     "content", "blog", "mvp", "marketplace", "booking", "delivery",
 )  # fmt: skip
 
+# Prompt passages (verbatim from the pre-profile prompts: mobile parity).
+_PROMPT_VARS = {
+    "app_kind": "mobile applications",
+    "platform_selection": (
+        "- **React Native** — content, social, e-commerce, marketplace, "
+        "booking/delivery,\n"
+        "  and MVP/time-to-market apps where a shared JS ecosystem and fast "
+        "iteration win.\n"
+        "- **Flutter** — performance-critical, animation/graphics-heavy, gaming, "
+        "AR/VR, or\n"
+        "  pixel-perfect custom-UI apps where a compiled engine and rich "
+        "rendering win.\n"
+        "- **Native (iOS/Android)** — only when deep platform-specific "
+        "capabilities or\n"
+        "  strict performance/hardware requirements clearly demand it."
+    ),
+    "state_management_examples": (
+        "e.g. Redux Toolkit or Zustand for React Native; Riverpod or Bloc for Flutter"
+    ),
+    "platform_ids": "`react-native`, `flutter`,\n  `native-ios`, `native-android`",
+    "path_examples": "`src/App.tsx`, `lib/main.dart`",
+    "scaffold_examples": "`package.json` / `pubspec.yaml`",
+    "coder_extra_rules": "",
+    "widget_test_kind": (
+        "- **widget** — UI component/widget rendering and interaction (Flutter "
+        "widget\n"
+        "  tests; component tests for React Native).\n"
+    ),
+    "test_framework_conventions": (
+        "- **React Native / TypeScript** — Jest + React Native Testing Library. "
+        "Test\n"
+        "  files live next to source as `*.test.ts(x)` or under `__tests__/`. Use\n"
+        "  `describe`/`it`/`expect`; mock native modules and network calls.\n"
+        "- **Flutter / Dart** — `flutter_test` (and `integration_test` for flows). "
+        "Test\n"
+        "  files under `test/` ending in `_test.dart`; use `testWidgets` for "
+        "widget tests."
+    ),
+}
+
 MOBILE_PROFILE = TargetProfile(
     id="mobile",
     display_name="Mobile app",
@@ -121,7 +161,7 @@ MOBILE_PROFILE = TargetProfile(
     generic_layout=_GENERIC_LAYOUT,
     layout_priority=("flutter", "react-native"),
     security_catalog="owasp-mobile-2024",
-    prompt_vars={},
+    prompt_vars=_PROMPT_VARS,
     demo=DemoFixture(
         project_name="DemoApp",
         platform="react-native",

@@ -40,6 +40,28 @@ _GENERIC_LAYOUT = Layout(
     ),
 )
 
+_PROMPT_VARS = {
+    "app_kind": "command-line tools",
+    "platform_selection": (
+        "- **Python + Typer** — the only platform in this profile: a typed Python\n"
+        "  CLI built with Typer. Select `python-typer`."
+    ),
+    "state_management_examples": (
+        "e.g. typed dataclasses or a settings object passed explicitly; avoid "
+        "global mutable state"
+    ),
+    "platform_ids": "`python-typer`",
+    "path_examples": "`src/app/cli.py`, `tests/test_cli.py`",
+    "scaffold_examples": "`pyproject.toml` with a `[project.scripts]` entry",
+    "coder_extra_rules": "",
+    "widget_test_kind": "",
+    "test_framework_conventions": (
+        "- **Python / Typer** — pytest (+ pytest-cov). Test files live under\n"
+        "  `tests/` as `test_*.py`; drive commands with `typer.testing.CliRunner`\n"
+        "  and keep business logic testable without invoking the CLI."
+    ),
+}
+
 CLI_PROFILE = TargetProfile(
     id="cli",
     display_name="CLI",
@@ -58,7 +80,7 @@ CLI_PROFILE = TargetProfile(
     generic_layout=_GENERIC_LAYOUT,
     layout_priority=("python-typer",),
     security_catalog="cwe-top25",
-    prompt_vars={},
+    prompt_vars=_PROMPT_VARS,
     demo=DemoFixture(
         project_name="DemoCli",
         platform="python-typer",
