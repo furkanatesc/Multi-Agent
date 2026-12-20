@@ -3,9 +3,11 @@
 Built directly on :class:`BaseAgent` (LiteLLM + structured output) per the
 project's #2 LLM-access decision — see ``agents/base.py``. The agent enriches the
 prompt with a cheap keyword pre-analysis, asks the LLM for JSON matching
-``ADRDocument``, validates it, and backfills a default folder structure if the
-model omitted one. Prompt wording, platform signals, layouts and the allowed
-platform set all come from the run's target profile (``src/profiles``).
+``ADRDocument``, validates it (with a lenient platform: a value outside the
+profile is coerced to its default and logged, never a crash), and backfills a
+default folder structure if the model omitted one. Prompt wording, platform
+signals, layouts and the allowed platform set all come from the run's target
+profile (``src/profiles``).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from langchain_core.messages import AIMessage
+from pydantic import Field, create_model
 
 from src.agents.architect.schemas import ADRDocument, TechStack
 from src.agents.architect.tools import analyze_requirements, default_folder_structure
@@ -24,6 +27,7 @@ from src.integrations.litellm_client import LiteLLMClient
 from src.orchestrator.state import AgentState
 from src.profiles import TargetProfile, get_profile
 from src.profiles.prompts import render_prompt
+from src.profiles.types import Platform
 
 
 def _load_system_prompt(profile: Optional[TargetProfile] = None) -> str:
@@ -35,6 +39,29 @@ def _load_system_prompt(profile: Optional[TargetProfile] = None) -> str:
 def _adr_schema_json() -> str:
     """Compact JSON schema of ADRDocument, embedded in the user prompt."""
     return json.dumps(ADRDocument.model_json_schema())
+
+
+@lru_cache(maxsize=1)
+def _lenient_adr_model() -> type[ADRDocument]:
+    """``ADRDocument`` whose ``tech_stack.platform`` accepts any string.
+
+    Used only to *validate* the LLM reply, so a platform outside the global
+    ``Platform`` literal can be coerced instead of failing the run; the strict
+    ``ADRDocument`` schema is still the one shown to the model.
+    """
+    tech_stack = create_model(
+        "TechStack",
+        __base__=TechStack,
+        platform=(
+            str,
+            Field(description=TechStack.model_fields["platform"].description),
+        ),
+    )
+    return create_model(
+        "ADRDocument",
+        __base__=ADRDocument,
+        tech_stack=(tech_stack, Field(description="Selected technology stack.")),
+    )
 
 
 class ArchitectAgent(BaseAgent):
@@ -93,7 +120,9 @@ class ArchitectAgent(BaseAgent):
         """Generate and validate the full ADR document for a request.
 
         Returns the validated :class:`ADRDocument` and the incremental LLM cost.
-        Backfills a default folder structure when the model returns none.
+        A platform outside the profile is coerced to the profile default (logged)
+        first; then a default folder structure is backfilled, for the coerced
+        platform, when the model returns none.
         """
         messages = [
             {"role": "system", "content": self._system_prompt},
@@ -107,7 +136,10 @@ class ArchitectAgent(BaseAgent):
                 ),
             },
         ]
-        doc, cost = self.complete_structured(messages, ADRDocument)
+        raw, cost = self.complete_structured(messages, _lenient_adr_model())
+        data = raw.model_dump()
+        data["tech_stack"]["platform"] = self._coerce_platform(raw.tech_stack.platform)
+        doc = ADRDocument.model_validate(data)
 
         if not doc.folder_structure.entries:
             logger.info("Architect ADR missing folder structure; using default")
@@ -126,7 +158,6 @@ class ArchitectAgent(BaseAgent):
         platform_hint = state.get("platform")
 
         doc, cost = self.generate_adr(prompt, platform_hint)
-        self._coerce_platform(doc)
 
         logger.info(
             "Architect produced ADR",
@@ -152,18 +183,22 @@ class ArchitectAgent(BaseAgent):
 
     # --- helpers ---------------------------------------------------------- #
 
-    def _coerce_platform(self, doc: ADRDocument) -> None:
-        """Force ``doc``'s platform into the profile's set (default if foreign)."""
-        chosen = doc.tech_stack.platform
-        if chosen in self._profile.platform_ids():
-            return
+    def _coerce_platform(self, chosen: str) -> Platform:
+        """Map the LLM's platform into the profile's set (default if foreign).
+
+        Foreign covers both another profile's platform and a value outside the
+        global ``Platform`` literal (e.g. ``"react"``); either is logged.
+        """
+        for platform in self._profile.platform_ids():
+            if platform == chosen:
+                return platform
         logger.warning(
             "Architect chose a platform outside the profile; coercing to default",
             profile=self._profile.id,
             chosen=chosen,
             coerced=self._profile.default_platform,
         )
-        doc.tech_stack.platform = self._profile.default_platform
+        return self._profile.default_platform
 
     def _hint_line(
         self,

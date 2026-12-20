@@ -265,3 +265,53 @@ def test_architect_renders_profile_prompt_without_override() -> None:
 
 def _system_content(client: MagicMock) -> str:
     return str(client.completion.call_args.kwargs["messages"][0]["content"])
+
+
+def _adr_with_platform(
+    platform: str, entries: bool = True, framework: str = "React Native"
+) -> str:
+    stack = {**_VALID_ADR["tech_stack"], "platform": platform, "framework": framework}
+    adr = {**_VALID_ADR, "tech_stack": stack}
+    if not entries:
+        adr["folder_structure"] = {"description": "none", "entries": []}
+    return json.dumps(adr)
+
+
+@pytest.mark.parametrize(
+    ("profile", "llm_platform", "expected"),
+    [
+        ("web", "react", "react-vite"),
+        ("web", "vite", "react-vite"),
+        ("cli", "typer", "python-typer"),
+        ("mobile", "garbage-os", "react-native"),
+    ],
+)
+def test_architect_coerces_unknown_platform_without_crashing(
+    monkeypatch: pytest.MonkeyPatch, profile: str, llm_platform: str, expected: str
+) -> None:
+    # Spec §5.3: a platform outside the global Platform literal is coerced to
+    # the profile default (logged), never an AgentOutputError.
+    log = MagicMock()
+    monkeypatch.setattr("src.agents.architect.agent.logger", log)
+    agent = _agent_with_response(_adr_with_platform(llm_platform))
+    update = agent.run({"prompt": "Build a thing", "profile": profile})
+
+    assert update["platform"] == expected
+    assert update["architecture_spec"]["tech_stack"]["platform"] == expected
+    log.warning.assert_called_once()
+    assert log.warning.call_args.kwargs["chosen"] == llm_platform
+
+
+def test_architect_backfills_layout_after_platform_coercion() -> None:
+    # A foreign platform is coerced first, so the backfilled layout is the one
+    # of the coerced (profile default) platform, not a generic fallback.
+    # Framework names no layout alias, so only the platform can pick the layout.
+    raw = _adr_with_platform("react-vite", entries=False, framework="Vite")
+    agent = _agent_with_response(raw)
+    update = agent.run({"prompt": "Build an app", "profile": "mobile"})
+
+    rn_layout = _MOBILE.spec_for("react-native").layout
+    assert rn_layout is not None
+    folder = update["architecture_spec"]["folder_structure"]
+    assert update["platform"] == "react-native"
+    assert folder["description"] == rn_layout.description
