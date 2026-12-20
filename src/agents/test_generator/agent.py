@@ -21,7 +21,7 @@ from typing import Any, Optional
 from langchain_core.messages import AIMessage
 
 from src.agents.base import BaseAgent
-from src.agents.test_generator.schemas import TestKind, TestSuite
+from src.agents.test_generator.schemas import TestSuite
 from src.agents.test_generator.tools import (
     CodeStructure,
     CoverageResult,
@@ -33,6 +33,8 @@ from src.core.logging import logger
 from src.integrations.docker_runner import DockerError, DockerRunner
 from src.integrations.litellm_client import LiteLLMClient
 from src.orchestrator.state import AgentState
+from src.profiles import get_profile
+from src.profiles.types import Toolchain
 
 # Coverage target (also stated in the prompt); overridable via guardrails.yaml.
 _DEFAULT_TARGET_COVERAGE = 70.0
@@ -51,13 +53,6 @@ def _load_system_prompt() -> str:
 def _suite_schema_json() -> str:
     """Compact JSON schema of TestSuite, embedded in the user prompt."""
     return json.dumps(TestSuite.model_json_schema())
-
-
-def _kinds_for(platform: Optional[str]) -> list[TestKind]:
-    """Which test kinds to request for a platform (Flutter adds widget tests)."""
-    if platform == "flutter":
-        return ["unit", "widget", "integration"]
-    return ["unit", "integration"]
 
 
 class TestGeneratorAgent(BaseAgent):
@@ -108,12 +103,13 @@ class TestGeneratorAgent(BaseAgent):
         could run, else leaves the pipeline flowing.
         """
         files = state.get("source_code") or {}
-        platform = state.get("platform")
+        spec = get_profile(state.get("profile")).spec_for(state.get("platform"))
+        toolchain = spec.toolchain
 
-        suite, cost = self._generate(files, _kinds_for(platform))
+        suite, cost = self._generate(files, list(spec.test_kinds), toolchain)
         test_files = {f.path: f.content for f in suite.files}
 
-        coverage = self._measure_coverage({**files, **test_files}, platform)
+        coverage = self._measure_coverage({**files, **test_files}, toolchain)
         if coverage.available:
             tests_passed = coverage.percent >= self.target_coverage
             cov_note = (
@@ -150,10 +146,14 @@ class TestGeneratorAgent(BaseAgent):
     # --- internals -------------------------------------------------------- #
 
     def _generate(
-        self, files: dict[str, str], kinds: list[TestKind]
+        self,
+        files: dict[str, str],
+        kinds: list[str],
+        toolchain: Optional[Toolchain] = None,
     ) -> tuple[TestSuite, float]:
         """Ask the LLM for a structured :class:`TestSuite` of the given kinds."""
-        structure = analyze_code_structure_tool(files)
+        tc = toolchain or get_profile(None).spec_for(None).toolchain
+        structure = analyze_code_structure_tool(files, tc)
         kinds_str = ", ".join(kinds)
         messages = [
             {"role": "system", "content": self._system_prompt},
@@ -172,13 +172,13 @@ class TestGeneratorAgent(BaseAgent):
         return self.complete_structured(messages, TestSuite)
 
     def _measure_coverage(
-        self, files: dict[str, str], platform: Optional[str]
+        self, files: dict[str, str], toolchain: Toolchain
     ) -> CoverageResult:
         """Run coverage in Docker if reachable, else report unavailable."""
         runner = self._runner()
         if runner is None:
             return CoverageResult(available=False, percent=0.0, output="")
-        return run_coverage_tool(runner, files, platform)
+        return run_coverage_tool(runner, files, toolchain)
 
     def _runner(self) -> Optional[DockerRunner]:
         """Return a DockerRunner, or ``None`` if the daemon is unavailable."""

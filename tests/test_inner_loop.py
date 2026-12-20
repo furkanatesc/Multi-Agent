@@ -7,12 +7,7 @@ ensured before running.
 
 from unittest.mock import MagicMock
 
-from src.agents.coder.inner_loop import (
-    _FLUTTER_PROFILE,
-    _NODE_PROFILE,
-    InnerLoopRunner,
-    _profile_for,
-)
+from src.agents.coder.inner_loop import InnerLoopRunner
 from src.agents.coder.tools import Workspace
 from src.integrations.docker_runner import CommandResult, RunResult
 
@@ -32,21 +27,40 @@ def _coder_returning(fixed_files: dict[str, str], cost: float = 0.05) -> MagicMo
 
 
 # --------------------------------------------------------------------------- #
-# profile selection
+# profile toolchain selection
 # --------------------------------------------------------------------------- #
 
 
-def test_profile_for_flutter() -> None:
-    assert _profile_for("flutter") is _FLUTTER_PROFILE
+def _docker_mock() -> MagicMock:
+    docker = MagicMock()
+    docker.run_checks.return_value = _run_result(True, True)
+    return docker
 
 
-def test_profile_for_react_native() -> None:
-    assert _profile_for("react-native") is _NODE_PROFILE
+def test_inner_loop_uses_python_toolchain_for_cli() -> None:
+    docker = _docker_mock()
+    runner = InnerLoopRunner(coder=_coder_returning({}), docker_runner=docker)
+    runner.run({"a.py": "x"}, "python-typer", "cli")
+    docker.ensure_image.assert_called_once_with(
+        "mobile-agent-python", "docker/Dockerfile.python"
+    )
+    kwargs = docker.run_checks.call_args.kwargs
+    assert kwargs["image"] == "mobile-agent-python"
+    assert "ruff check ." in kwargs["lint_cmd"]
+    assert "pytest -q" in kwargs["test_cmd"]
 
 
-def test_profile_defaults_to_node() -> None:
-    assert _profile_for(None) is _NODE_PROFILE
-    assert _profile_for("native-ios") is _NODE_PROFILE
+def test_inner_loop_mobile_unknown_platform_falls_back_to_node() -> None:
+    docker = _docker_mock()
+    runner = InnerLoopRunner(coder=_coder_returning({}), docker_runner=docker)
+    runner.run({"a.js": "x"}, "native-ios")
+    docker.ensure_image.assert_called_once_with(
+        "mobile-agent-node", "docker/Dockerfile.node"
+    )
+    kwargs = docker.run_checks.call_args.kwargs
+    assert kwargs["lint_cmd"] == "npm run lint --if-present"
+    assert kwargs["test_cmd"] == "npm test --if-present"
+    assert kwargs["install_cmd"] == "npm install"
 
 
 # --------------------------------------------------------------------------- #
@@ -67,7 +81,7 @@ def test_passes_first_try_no_self_fix() -> None:
     assert result.cost == 0.0
     coder.self_fix.assert_not_called()
     docker.ensure_image.assert_called_once_with(
-        _NODE_PROFILE.image, _NODE_PROFILE.dockerfile
+        "mobile-agent-node", "docker/Dockerfile.node"
     )
 
 
@@ -131,10 +145,10 @@ def test_flutter_platform_uses_flutter_profile() -> None:
     runner.run({"main.dart": "x"}, "flutter")
 
     docker.ensure_image.assert_called_once_with(
-        _FLUTTER_PROFILE.image, _FLUTTER_PROFILE.dockerfile
+        "mobile-agent-flutter", "docker/Dockerfile.dart"
     )
     _args, kwargs = docker.run_checks.call_args
-    assert kwargs["image"] == _FLUTTER_PROFILE.image
+    assert kwargs["image"] == "mobile-agent-flutter"
 
 
 def test_max_iterations_zero_skips_fixing() -> None:

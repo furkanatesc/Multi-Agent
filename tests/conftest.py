@@ -101,7 +101,9 @@ def _stub_inner_loop_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakeInnerLoop:
         def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
-        def run(self, files: dict[str, str], platform: Any) -> _FakeResult:
+        def run(
+            self, files: dict[str, str], platform: Any, profile: Any = None
+        ) -> _FakeResult:
             return _FakeResult(dict(files or {}))
 
     monkeypatch.setattr("src.orchestrator.nodes.InnerLoopRunner", _FakeInnerLoop)

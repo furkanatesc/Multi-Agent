@@ -12,9 +12,8 @@ bounded by ``max_inner_loop_iterations`` (guardrails). When the cap is hit while
 still failing, it returns the last (failing) result; the downstream graph edge
 then proceeds and lets the security/review gates handle it.
 
-Platform → toolchain mapping lives in ``_PROFILES``. This is deliberately a small
-internal table for now (Node/React-Native + Flutter); generalizing it into a
-pluggable ``TargetProfile`` is tracked as post-Sprint-4 work, not done here.
+The platform → toolchain mapping comes from the target profile
+(``src/profiles``): ``get_profile(profile).spec_for(platform).toolchain``.
 """
 
 from __future__ import annotations
@@ -26,46 +25,10 @@ from src.agents.coder.agent import CoderAgent
 from src.core.config import settings
 from src.core.logging import logger
 from src.integrations.docker_runner import DockerRunner, RunResult
+from src.profiles import get_profile
+from src.profiles.types import Toolchain
 
 _DEFAULT_MAX_ITERATIONS = 3
-
-
-@dataclass(frozen=True)
-class _Profile:
-    """A platform's container image + lint/test command set."""
-
-    image: str
-    dockerfile: str
-    install_cmd: str
-    lint_cmd: str
-    test_cmd: str
-
-
-# Node toolchain covers react-native (and is the sensible default for other
-# JS/TS targets); Flutter gets the Dart/Flutter image.
-_NODE_PROFILE = _Profile(
-    image="mobile-agent-node",
-    dockerfile="docker/Dockerfile.node",
-    install_cmd="npm install",
-    lint_cmd="npm run lint --if-present",
-    test_cmd="npm test --if-present",
-)
-_FLUTTER_PROFILE = _Profile(
-    image="mobile-agent-flutter",
-    dockerfile="docker/Dockerfile.dart",
-    install_cmd="flutter pub get",
-    lint_cmd="flutter analyze",
-    test_cmd="flutter test",
-)
-_PROFILES: dict[str, _Profile] = {
-    "react-native": _NODE_PROFILE,
-    "flutter": _FLUTTER_PROFILE,
-}
-
-
-def _profile_for(platform: Optional[str]) -> _Profile:
-    """Resolve a platform to its toolchain profile (Node is the default)."""
-    return _PROFILES.get(platform or "", _NODE_PROFILE)
 
 
 @dataclass(frozen=True)
@@ -105,24 +68,28 @@ class InnerLoopRunner:
         )
 
     def run(
-        self, files: dict[str, str], platform: Optional[str]
+        self,
+        files: dict[str, str],
+        platform: Optional[str],
+        profile: Optional[str] = None,
     ) -> InnerLoopResult:
         """Run lint/test, self-fixing up to the iteration cap.
 
         Args:
             files: The generated ``{path: content}`` map to validate.
-            platform: Target platform, selects the toolchain profile.
+            platform: Target platform, selects the toolchain within the profile.
+            profile: Target profile id (``None`` -> mobile).
 
         Returns:
             An :class:`InnerLoopResult` with the (possibly fixed) files, the
             final lint/test verdicts, the number of self-fix iterations spent,
             and the accumulated self-fix cost.
         """
-        profile = _profile_for(platform)
-        self.docker.ensure_image(profile.image, profile.dockerfile)
+        toolchain = get_profile(profile).spec_for(platform).toolchain
+        self.docker.ensure_image(toolchain.image, toolchain.dockerfile)
 
         current = dict(files)
-        result = self._check(current, profile)
+        result = self._check(current, toolchain)
         total_cost = 0.0
         iterations = 0
 
@@ -139,7 +106,7 @@ class InnerLoopRunner:
             )
             total_cost += cost
             current = dict(workspace.files)
-            result = self._check(current, profile)
+            result = self._check(current, toolchain)
 
         logger.info(
             "Inner loop finished",
@@ -156,12 +123,12 @@ class InnerLoopRunner:
             cost=total_cost,
         )
 
-    def _check(self, files: dict[str, str], profile: _Profile) -> RunResult:
-        """Run lint + tests for ``files`` using ``profile``'s toolchain."""
+    def _check(self, files: dict[str, str], toolchain: Toolchain) -> RunResult:
+        """Run lint + tests for ``files`` using ``toolchain``."""
         return self.docker.run_checks(
             files,
-            image=profile.image,
-            lint_cmd=profile.lint_cmd,
-            test_cmd=profile.test_cmd,
-            install_cmd=profile.install_cmd,
+            image=toolchain.image,
+            lint_cmd=toolchain.lint_cmd,
+            test_cmd=toolchain.test_cmd,
+            install_cmd=toolchain.install_cmd,
         )
