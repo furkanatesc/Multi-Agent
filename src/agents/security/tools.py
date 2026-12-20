@@ -10,12 +10,16 @@ evidence, which it then feeds into the LLM prompt as corroborating input.
   unavailable they degrade gracefully (``available=False``) so the agent can
   still produce an LLM-only review.
 * ``check_dependencies_tool`` is a deterministic, Docker-free heuristic over the
-  dependency manifests (OWASP **M2**) — it flags unpinned/risky version specs.
+  dependency manifests (supply-chain risk, e.g. OWASP Mobile **M2** / OWASP
+  **A06**) — it flags unpinned/risky version specs in npm, Dart and Python
+  (``requirements*.txt`` / ``pyproject.toml``) manifests.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import tomllib
 from dataclasses import dataclass
 
 from src.core.logging import logger
@@ -34,6 +38,9 @@ _GITLEAKS_CMD = (
 
 # Manifest filename -> the version-spec patterns we consider risky (unpinned).
 _RISKY_VERSION_TOKENS = ("*", "latest", "^", "~", "git+", "http://", "https://")
+
+# Root-level pip requirement files: requirements.txt, requirements-dev.txt, ...
+_REQUIREMENTS_FILE = re.compile(r"requirements[^/\\]*\.txt")
 
 
 @dataclass(frozen=True)
@@ -76,11 +83,13 @@ def run_gitleaks_tool(runner: DockerRunner, files: dict[str, str]) -> ToolResult
 
 
 def check_dependencies_tool(files: dict[str, str]) -> ToolResult:
-    """Audit dependency manifests for unpinned/risky version specs (OWASP M2).
+    """Audit dependency manifests for unpinned/risky version specs.
 
-    Pure-Python and offline: parses ``package.json`` (npm) and scans
+    Pure-Python and offline: parses ``package.json`` (npm), scans
     ``pubspec.yaml`` (Dart) for version tokens that indicate floating or
-    out-of-registry dependencies. Always ``available`` — needs no Docker.
+    out-of-registry dependencies, and flags Python requirements (root
+    ``requirements*.txt``, ``pyproject.toml`` ``[project]`` dependencies) that
+    are not pinned with ``==``. Always ``available`` — needs no Docker.
     """
     notes: list[str] = []
 
@@ -92,7 +101,15 @@ def check_dependencies_tool(files: dict[str, str]) -> ToolResult:
     if pubspec:
         notes.extend(_audit_pubspec(pubspec))
 
-    if not (pkg or pubspec):
+    requirements = sorted(p for p in files if _REQUIREMENTS_FILE.fullmatch(p))
+    for path in requirements:
+        notes.extend(_audit_requirements(path, files[path]))
+
+    pyproject = files.get("pyproject.toml")
+    if pyproject:
+        notes.extend(_audit_pyproject(pyproject))
+
+    if not (pkg or pubspec or requirements or pyproject):
         output = "(no dependency manifest found)"
     elif not notes:
         output = "All declared dependencies use pinned versions."
@@ -129,6 +146,57 @@ def _audit_pubspec(content: str) -> list[str]:
             notes.append(f"pubspec: floating dependency version — '{line}'.")
         if "git:" in line or "path:" in line:
             notes.append(f"pubspec: non-registry dependency source — '{line}'.")
+    return notes
+
+
+def _python_requirement(line: str) -> str:
+    """Strip an inline ``#`` comment and ``; markers`` from a requirement line."""
+    without_comment = line.split(" #", 1)[0]
+    return without_comment.split(";", 1)[0].strip()
+
+
+def _audit_requirements(path: str, content: str) -> list[str]:
+    """Flag requirement lines not pinned with ``==`` (options/comments skipped)."""
+    notes: list[str] = []
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "-")):
+            continue
+        req = _python_requirement(line)
+        if req and "==" not in req:
+            notes.append(f"{path}: '{req}' is not pinned with '=='.")
+    return notes
+
+
+def _audit_pyproject(content: str) -> list[str]:
+    """Flag ``[project]`` (optional-)dependencies not pinned with ``==``."""
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError:
+        return ["pyproject.toml is not valid TOML (cannot audit dependencies)."]
+
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return []
+    groups: list[tuple[str, object]] = [("dependencies", project.get("dependencies"))]
+    optional = project.get("optional-dependencies")
+    if isinstance(optional, dict):
+        groups.extend(
+            (f"optional-dependencies.{name}", deps) for name, deps in optional.items()
+        )
+
+    notes: list[str] = []
+    for section, deps in groups:
+        if not isinstance(deps, list):
+            continue
+        for dep in deps:
+            if not isinstance(dep, str):
+                continue
+            req = _python_requirement(dep)
+            if req and "==" not in req:
+                notes.append(
+                    f"pyproject.toml {section}: '{req}' is not pinned with '=='."
+                )
     return notes
 
 

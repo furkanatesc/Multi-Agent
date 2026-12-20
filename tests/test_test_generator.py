@@ -14,8 +14,9 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import ValidationError
 
-from src.agents.test_generator.agent import TestGeneratorAgent
-from src.agents.test_generator.schemas import GeneratedTestFile, TestSuite
+from src.agents.test_generator.agent import TestGeneratorAgent as _TestGeneratorAgent
+from src.agents.test_generator.schemas import GeneratedTestFile
+from src.agents.test_generator.schemas import TestSuite as _TestSuite
 from src.agents.test_generator.tools import (
     analyze_code_structure_tool,
     parse_coverage_percent,
@@ -93,7 +94,7 @@ def test_parse_coverage_none_returns_zero() -> None:
 
 
 def test_suite_defaults_empty_files() -> None:
-    suite = TestSuite(summary="nothing testable")
+    suite = _TestSuite(summary="nothing testable")
     assert suite.files == []
 
 
@@ -215,14 +216,14 @@ def _agent(
     suite: dict[str, Any],
     runner: Optional[_FakeRunner],
     costs: tuple[float, float] = (0.0, 0.09),
-) -> TestGeneratorAgent:
+) -> _TestGeneratorAgent:
     client = MagicMock()
     client.completion.return_value = _fake_response(json.dumps(suite))
     client.get_metrics.side_effect = [
         {"total_cost_usd": costs[0]},
         {"total_cost_usd": costs[1]},
     ]
-    return TestGeneratorAgent(
+    return _TestGeneratorAgent(
         client=client,
         system_prompt="SYSTEM",
         docker_runner=cast(DockerRunner, runner) if runner else None,
@@ -234,7 +235,7 @@ def test_generate_unit_tests_returns_suite() -> None:
     suite, cost = _agent(_SUITE, _FakeRunner()).generate_unit_tests(
         {"src/auth.ts": "export const x = 1;"}
     )
-    assert isinstance(suite, TestSuite)
+    assert isinstance(suite, _TestSuite)
     assert suite.files[0].kind == "unit"
     assert cost == pytest.approx(0.09)
 

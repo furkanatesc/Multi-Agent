@@ -11,7 +11,9 @@ from src.agents.architect.agent import ArchitectAgent
 from src.agents.coder.agent import CoderAgent
 from src.agents.coder.inner_loop import InnerLoopRunner
 from src.agents.reviewer.agent import ReviewerAgent
-from src.agents.test_generator.agent import TestGeneratorAgent
+from src.agents.security.agent import SecurityAgent
+from src.agents.security.catalogs import CATALOGS, catalog_prompt_vars
+from src.agents.test_generator import agent as test_generator_agent
 from src.integrations.docker_runner import CommandResult, RunResult
 from src.profiles import get_profile, list_profiles
 from src.profiles.prompts import render_prompt
@@ -39,6 +41,53 @@ def test_every_prompt_renders_for_every_profile(name: str, profile_id: str) -> N
 def test_non_mobile_prompts_do_not_say_mobile(name: str, profile_id: str) -> None:
     rendered = render_prompt(name, get_profile(profile_id))
     assert "mobile" not in rendered.lower()
+
+
+def _security_prompt(profile_id: str) -> str:
+    profile = get_profile(profile_id)
+    extra = catalog_prompt_vars(CATALOGS[profile.security_catalog])
+    return render_prompt("security", profile, extra)
+
+
+def test_mobile_security_prompt_renders_identically() -> None:
+    expected = (_FIXTURES / "security_system.md").read_text(encoding="utf-8")
+    assert _security_prompt("mobile") == expected
+
+
+@pytest.mark.parametrize("profile_id", ["web", "desktop", "cli"])
+def test_non_mobile_security_prompt_uses_profile_catalog(profile_id: str) -> None:
+    rendered = _security_prompt(profile_id)
+    catalog = CATALOGS[get_profile(profile_id).security_catalog]
+    assert "{{" not in rendered
+    assert "mobile" not in rendered.lower()
+    assert f"## {catalog.name} categories" in rendered
+    assert "`category_id`" in rendered
+    for cid in catalog.categories:
+        assert f"**{cid}**" in rendered
+
+
+def test_security_agent_defaults_to_mobile_prompt() -> None:
+    agent = SecurityAgent(client=MagicMock(), docker_runner=MagicMock())
+    assert agent._system_prompt == _security_prompt("mobile")
+    assert agent.catalog.id == "owasp-mobile-2024"
+
+
+@pytest.mark.parametrize("profile_id", ["web", "desktop", "cli"])
+def test_security_agent_use_profile(profile_id: str) -> None:
+    agent = SecurityAgent(client=MagicMock(), docker_runner=MagicMock())
+    agent.use_profile(profile_id)
+    assert agent._system_prompt == _security_prompt(profile_id)
+    assert agent.catalog.id == get_profile(profile_id).security_catalog
+
+
+def test_security_agent_explicit_system_prompt_wins() -> None:
+    agent = SecurityAgent(
+        client=MagicMock(), system_prompt="SYSTEM", docker_runner=MagicMock()
+    )
+    agent.use_profile("cli")
+    assert agent._system_prompt == "SYSTEM"
+    # The catalog (schema) still follows the profile even with an override.
+    assert agent.catalog.id == "cwe-top25"
 
 
 @pytest.mark.parametrize("name", ["coder", "test_generator"])
@@ -71,7 +120,7 @@ _AGENTS: list[tuple[str, type[Any]]] = [
     ("architect", ArchitectAgent),
     ("coder", CoderAgent),
     ("reviewer", ReviewerAgent),
-    ("test_generator", TestGeneratorAgent),
+    ("test_generator", test_generator_agent.TestGeneratorAgent),
 ]
 
 
@@ -103,7 +152,11 @@ def test_agent_explicit_system_prompt_wins(
     [
         (CoderAgent, {"prompt": "x", "profile": "web"}),
         (ReviewerAgent, {"source_code": {}, "profile": "web"}),
-        (TestGeneratorAgent, {"source_code": {}, "profile": "web"}),
+        (
+            test_generator_agent.TestGeneratorAgent,
+            {"source_code": {}, "profile": "web"},
+        ),
+        (SecurityAgent, {"source_code": {}, "profile": "web"}),
     ],
 )
 def test_agent_run_binds_state_profile(cls: type[Any], state: dict[str, Any]) -> None:

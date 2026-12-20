@@ -10,17 +10,38 @@ Two layers, by design:
   findings via ``owasp_rules`` (see ``agents/security/agent.py``), so the
   ``security_gate`` decision never depends on LLM arithmetic.
 
-``OWASPCategory`` / ``Severity`` are reused from ``owasp_rules`` so the agent,
-the scorer, and the schema agree on the allowed values (single source of truth).
+``Severity`` is reused from ``owasp_rules`` and the category ids from
+``catalogs`` so the agent, the scorer, and the schema agree on the allowed
+values (single source of truth). Findings carry a catalog-neutral
+``category_id`` (an OWASP Mobile ``M9``, an OWASP ``A03``, a ``CWE-78``…) plus
+the ``catalog`` it belongs to; :func:`scan_model_for` builds the LLM-facing
+schema per catalog so the model can only emit that catalog's ids.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from functools import lru_cache
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    create_model,
+    model_validator,
+)
 
-from src.agents.security.owasp_rules import OWASPCategory, Severity
+from src.agents.security.catalogs import CATALOGS
+from src.agents.security.owasp_rules import Severity
+from src.profiles.types import CatalogId
+
+# ``owasp_id`` is the pre-S9 key; the (byte-identical) mobile prompt still names
+# it, so it stays accepted as an input alias of ``category_id``.
+_CATEGORY_ALIASES = AliasChoices("category_id", "owasp_id")
+_CATEGORY_DESCRIPTION = (
+    "Category id from the profile's security catalog, e.g. 'M9', 'A03', 'CWE-78'."
+)
 
 
 class _Schema(BaseModel):
@@ -32,13 +53,11 @@ class _Schema(BaseModel):
 class SecurityFinding(_Schema):
     """A single security issue located in the generated source."""
 
-    owasp_id: OWASPCategory = Field(
-        description="OWASP Mobile Top 10 category, e.g. 'M9'."
+    category_id: str = Field(
+        validation_alias=_CATEGORY_ALIASES, description=_CATEGORY_DESCRIPTION
     )
     title: str = Field(description="Short finding title.")
-    severity: Severity = Field(
-        description="One of: critical, high, medium, low, info."
-    )
+    severity: Severity = Field(description="One of: critical, high, medium, low, info.")
     file: str = Field(description="Relative path of the affected file.")
     line: Optional[int] = Field(
         default=None, description="1-based line number, if known."
@@ -47,6 +66,19 @@ class SecurityFinding(_Schema):
     recommendation: Optional[str] = Field(
         default=None, description="Concrete remediation guidance."
     )
+    catalog: Optional[CatalogId] = Field(
+        default=None,
+        description="Catalog the category belongs to (set by the agent).",
+    )
+
+    @model_validator(mode="after")
+    def _category_in_catalog(self) -> "SecurityFinding":
+        """Reject ids outside ``catalog`` (or outside every catalog if unset)."""
+        pools = [CATALOGS[self.catalog]] if self.catalog else CATALOGS.values()
+        if not any(self.category_id in c.categories for c in pools):
+            scope = self.catalog or "any known catalog"
+            raise ValueError(f"'{self.category_id}' is not a category of {scope}")
+        return self
 
 
 class SecurityScan(_Schema):
@@ -71,4 +103,36 @@ class SecurityReport(_Schema):
     summary: str = Field(description="Human-readable posture summary.")
     findings: list[SecurityFinding] = Field(
         default_factory=list, description="All findings carried from the scan."
+    )
+
+
+@lru_cache(maxsize=None)
+def scan_model_for(catalog: CatalogId) -> type[SecurityScan]:
+    """Return the LLM-facing :class:`SecurityScan` model for ``catalog``.
+
+    Built at runtime with ``create_model`` so each finding's ``category_id`` is
+    a ``Literal`` of that catalog's ids (and the JSON schema shown to the model
+    enumerates them). Cached per catalog.
+    """
+    ids: Any = Literal[tuple(CATALOGS[catalog].categories)]
+    finding_model = create_model(
+        "SecurityFinding",
+        __base__=SecurityFinding,
+        category_id=(
+            ids,
+            Field(
+                validation_alias=_CATEGORY_ALIASES, description=_CATEGORY_DESCRIPTION
+            ),
+        ),
+    )
+    return create_model(
+        "SecurityScan",
+        __base__=SecurityScan,
+        findings=(
+            list[finding_model],  # type: ignore[valid-type]
+            Field(
+                default_factory=list,
+                description="Every finding; an empty list means no issues were found.",
+            ),
+        ),
     )
