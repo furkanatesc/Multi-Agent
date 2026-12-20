@@ -13,7 +13,8 @@ from src.profiles.types import (
 _SOURCE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".dart")
 _TEST_MARKERS = (".test.", ".spec.", "_test.", "/__tests__/", "/test/", "test/")
 
-# Node toolchain covers react-native (and the native-* placeholders).
+# Node toolchain covers react-native; native-ios/native-android reuse it because
+# there is no native toolchain yet.
 _NODE = Toolchain(
     image="mobile-agent-node",
     dockerfile="docker/Dockerfile.node",

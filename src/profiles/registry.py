@@ -4,10 +4,18 @@ from __future__ import annotations
 
 from typing import Optional
 
+from src.profiles.cli import CLI_PROFILE
+from src.profiles.desktop import DESKTOP_PROFILE
 from src.profiles.mobile import MOBILE_PROFILE
 from src.profiles.types import TargetProfile
+from src.profiles.web import WEB_PROFILE
 
-_PROFILES: tuple[TargetProfile, ...] = (MOBILE_PROFILE,)
+_PROFILES: tuple[TargetProfile, ...] = (
+    MOBILE_PROFILE,
+    WEB_PROFILE,
+    DESKTOP_PROFILE,
+    CLI_PROFILE,
+)
 
 
 def list_profiles() -> tuple[TargetProfile, ...]:
