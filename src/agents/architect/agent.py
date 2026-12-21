@@ -42,14 +42,9 @@ def _adr_schema_json() -> str:
 
 
 @lru_cache(maxsize=1)
-def _lenient_adr_model() -> type[ADRDocument]:
-    """``ADRDocument`` whose ``tech_stack.platform`` accepts any string.
-
-    Used only to *validate* the LLM reply, so a platform outside the global
-    ``Platform`` literal can be coerced instead of failing the run; the strict
-    ``ADRDocument`` schema is still the one shown to the model.
-    """
-    tech_stack = create_model(
+def _lenient_tech_stack_model() -> type[TechStack]:
+    """``TechStack`` whose ``platform`` accepts any string (validation only)."""
+    return create_model(
         "TechStack",
         __base__=TechStack,
         platform=(
@@ -57,10 +52,23 @@ def _lenient_adr_model() -> type[ADRDocument]:
             Field(description=TechStack.model_fields["platform"].description),
         ),
     )
+
+
+@lru_cache(maxsize=1)
+def _lenient_adr_model() -> type[ADRDocument]:
+    """``ADRDocument`` whose ``tech_stack.platform`` accepts any string.
+
+    Used only to *validate* the LLM reply, so a platform outside the global
+    ``Platform`` literal can be coerced instead of failing the run; the strict
+    ``ADRDocument`` schema is still the one shown to the model.
+    """
     return create_model(
         "ADRDocument",
         __base__=ADRDocument,
-        tech_stack=(tech_stack, Field(description="Selected technology stack.")),
+        tech_stack=(
+            _lenient_tech_stack_model(),
+            Field(description="Selected technology stack."),
+        ),
     )
 
 
@@ -112,7 +120,10 @@ class ArchitectAgent(BaseAgent):
                 ),
             },
         ]
-        return self.complete_structured(messages, TechStack)
+        raw, cost = self.complete_structured(messages, _lenient_tech_stack_model())
+        data = raw.model_dump()
+        data["platform"] = self._coerce_platform(raw.platform)
+        return TechStack.model_validate(data), cost
 
     def generate_adr(
         self, prompt: str, platform_hint: Optional[str] = None

@@ -29,4 +29,4 @@ and return them as a single structured JSON object.
 - The JSON must exactly match the `TestSuite` schema provided in the user
   message: a `summary` string and a `files` array.
 - Each file must include: `path` (relative), `content` (full test source),
-  `kind` (`unit`|`widget`|`integration`), and `target`.
+  `kind` ({{test_kind_union}}), and `target`.

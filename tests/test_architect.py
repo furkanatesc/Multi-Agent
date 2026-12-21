@@ -315,3 +315,37 @@ def test_architect_backfills_layout_after_platform_coercion() -> None:
     folder = update["architecture_spec"]["folder_structure"]
     assert update["platform"] == "react-native"
     assert folder["description"] == rn_layout.description
+
+
+@pytest.mark.parametrize(
+    ("profile", "llm_platform", "expected"),
+    [("web", "react", "react-vite"), ("mobile", "garbage-os", "react-native")],
+)
+def test_select_tech_stack_coerces_unknown_platform(
+    monkeypatch: pytest.MonkeyPatch, profile: str, llm_platform: str, expected: str
+) -> None:
+    log = MagicMock()
+    monkeypatch.setattr("src.agents.architect.agent.logger", log)
+    agent = _agent_with_response(
+        json.dumps({**_VALID_ADR["tech_stack"], "platform": llm_platform})
+    )
+    agent.use_profile(profile)
+    stack, _ = agent.select_tech_stack("Build a thing")
+
+    assert stack.platform == expected
+    log.warning.assert_called_once()
+    assert log.warning.call_args.kwargs["chosen"] == llm_platform
+
+
+def test_layout_for_unknown_priority_platform_raises_clear_error() -> None:
+    from dataclasses import replace
+
+    from src.agents.architect.tools import _layout_for
+
+    web = get_profile("web")
+    broken = replace(web, layout_priority=("electron",))
+    stack = TechStack.model_validate(
+        {**_VALID_ADR["tech_stack"], "platform": "react-vite"}
+    )
+    with pytest.raises(ValueError, match=r"electron.*web"):
+        _layout_for(stack, broken)

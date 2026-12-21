@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+from typing import Mapping
+
 from src.profiles.toolchains import JS_TOOLCHAIN
 from src.profiles.types import (
     DemoFixture,
@@ -31,27 +34,30 @@ _GENERIC_LAYOUT = Layout(
     ),
 )
 
-_PROMPT_VARS = {
-    "app_kind": "web applications",
-    "platform_selection": (
-        "- **React + Vite** — the only platform in this profile: a TypeScript\n"
-        "  single-page app built with Vite. Select `react-vite`."
-    ),
-    "state_management_examples": (
-        "e.g. Zustand or Redux Toolkit for client state; TanStack Query for "
-        "server state"
-    ),
-    "platform_ids": "`react-vite`",
-    "path_examples": "`src/App.tsx`, `src/main.tsx`",
-    "scaffold_examples": "`package.json`, `vite.config.ts`, `index.html`",
-    "coder_extra_rules": "",
-    "widget_test_kind": "",
-    "test_framework_conventions": (
-        "- **React + Vite / TypeScript** — Vitest + React Testing Library (jsdom).\n"
-        "  Test files live next to source as `*.test.ts(x)` or under `__tests__/`.\n"
-        "  Use `describe`/`it`/`expect`; mock network calls."
-    ),
-}
+_PROMPT_VARS: Mapping[str, str] = MappingProxyType(
+    {
+        "app_kind": "web applications",
+        "platform_selection": (
+            "- **React + Vite** — the only platform in this profile: a TypeScript\n"
+            "  single-page app built with Vite. Select `react-vite`."
+        ),
+        "state_management_examples": (
+            "e.g. Zustand or Redux Toolkit for client state; TanStack Query for "
+            "server state"
+        ),
+        "platform_ids": "`react-vite`",
+        "path_examples": "`src/App.tsx`, `src/main.tsx`",
+        "scaffold_examples": "`package.json`, `vite.config.ts`, `index.html`",
+        "coder_extra_rules": "",
+        "test_kind_union": "`unit`|`integration`",
+        "widget_test_kind": "",
+        "test_framework_conventions": (
+            "- **React + Vite / TypeScript** — Vitest + React Testing Library (jsdom).\n"
+            "  Test files live next to source as `*.test.ts(x)` or under `__tests__/`.\n"
+            "  Use `describe`/`it`/`expect`; mock network calls."
+        ),
+    }
+)
 
 WEB_PROFILE = TargetProfile(
     id="web",

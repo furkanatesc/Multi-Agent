@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+from typing import Mapping
+
 from src.profiles.toolchains import JS_TOOLCHAIN
 from src.profiles.types import (
     DemoFixture,
@@ -34,29 +37,32 @@ _NO_DISPLAY_RULE = (
     "TypeScript modules that never import `electron`, so tests run under Vitest "
     "without a display (no Xvfb, no GUI)."
 )
-_PROMPT_VARS = {
-    "app_kind": "desktop applications",
-    "platform_selection": (
-        "- **Electron** — the only platform in this profile: a TypeScript desktop\n"
-        "  app with main, preload and renderer processes. Select `electron`."
-    ),
-    "state_management_examples": (
-        "e.g. Zustand or Redux Toolkit in the renderer, with typed IPC to the "
-        "main process"
-    ),
-    "platform_ids": "`electron`",
-    "path_examples": "`src/main/index.ts`, `src/renderer/App.tsx`",
-    "scaffold_examples": "`package.json`, `tsconfig.json`, `electron-builder.yml`",
-    "coder_extra_rules": "\n6. " + _NO_DISPLAY_RULE,
-    "widget_test_kind": "",
-    "test_framework_conventions": (
-        "- **Electron / TypeScript** — Vitest. Test files live next to source as\n"
-        "  `*.test.ts(x)` or under `__tests__/`. Use `describe`/`it`/`expect`.\n"
-        "- Never launch Electron in tests: mock the `electron` module and test the\n"
-        "  plain TypeScript logic directly, so tests run without a display\n"
-        "  (no Xvfb, no GUI)."
-    ),
-}
+_PROMPT_VARS: Mapping[str, str] = MappingProxyType(
+    {
+        "app_kind": "desktop applications",
+        "platform_selection": (
+            "- **Electron** — the only platform in this profile: a TypeScript desktop\n"
+            "  app with main, preload and renderer processes. Select `electron`."
+        ),
+        "state_management_examples": (
+            "e.g. Zustand or Redux Toolkit in the renderer, with typed IPC to the "
+            "main process"
+        ),
+        "platform_ids": "`electron`",
+        "path_examples": "`src/main/index.ts`, `src/renderer/App.tsx`",
+        "scaffold_examples": "`package.json`, `tsconfig.json`, `electron-builder.yml`",
+        "coder_extra_rules": "\n6. " + _NO_DISPLAY_RULE,
+        "test_kind_union": "`unit`|`integration`",
+        "widget_test_kind": "",
+        "test_framework_conventions": (
+            "- **Electron / TypeScript** — Vitest. Test files live next to source as\n"
+            "  `*.test.ts(x)` or under `__tests__/`. Use `describe`/`it`/`expect`.\n"
+            "- Never launch Electron in tests: mock the `electron` module and test the\n"
+            "  plain TypeScript logic directly, so tests run without a display\n"
+            "  (no Xvfb, no GUI)."
+        ),
+    }
+)
 
 DESKTOP_PROFILE = TargetProfile(
     id="desktop",

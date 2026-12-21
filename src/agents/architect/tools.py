@@ -58,7 +58,12 @@ def _layout_for(tech_stack: TechStack, profile: TargetProfile) -> Layout:
     """Pick the first platform layout (in profile precedence) matching the stack."""
     framework = tech_stack.framework.lower()
     for pid in profile.layout_priority:
-        spec = next(s for s in profile.platforms if s.id == pid)
+        spec = next((s for s in profile.platforms if s.id == pid), None)
+        if spec is None:
+            raise ValueError(
+                f"layout_priority platform '{pid}' is not defined in "
+                f"profile '{profile.id}'"
+            )
         if spec.layout is None:
             continue
         if tech_stack.platform == pid or any(

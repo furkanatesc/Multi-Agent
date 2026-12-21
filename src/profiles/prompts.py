@@ -15,7 +15,7 @@ from src.core.config import settings
 from src.profiles.types import TargetProfile
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
-_CACHE: dict[tuple[str, str], str] = {}
+_CACHE: dict[tuple[str, str, tuple[tuple[str, str], ...]], str] = {}
 
 
 def _load_template(name: str) -> str:
@@ -56,7 +56,7 @@ def render_prompt(
     """
     if extra is not None:
         return _substitute(_load_template(name), {**profile.prompt_vars, **extra})
-    key = (name, profile.id)
+    key = (name, profile.id, tuple(sorted(profile.prompt_vars.items())))
     cached = _CACHE.get(key)
     if cached is None:
         cached = _substitute(_load_template(name), profile.prompt_vars)

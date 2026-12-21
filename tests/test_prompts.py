@@ -175,3 +175,22 @@ def test_inner_loop_binds_coder_to_profile() -> None:
     )
     InnerLoopRunner(coder=coder, docker_runner=docker).run({}, "electron", "desktop")
     coder.use_profile.assert_called_once_with("desktop")
+
+
+@pytest.mark.parametrize("profile_id", ["web", "desktop", "cli"])
+def test_non_mobile_test_generator_prompt_has_no_widget(profile_id: str) -> None:
+    rendered = render_prompt("test_generator", get_profile(profile_id))
+    assert "widget" not in rendered.lower()
+
+
+def test_prompt_vars_are_immutable() -> None:
+    for profile in list_profiles():
+        with pytest.raises(TypeError):
+            profile.prompt_vars["app_kind"] = "x"  # type: ignore[index]
+
+
+def test_render_prompt_cache_key_tracks_prompt_vars() -> None:
+    web = get_profile("web")
+    tweaked = replace(web, prompt_vars={**web.prompt_vars, "app_kind": "gadgets"})
+    assert "gadgets" in render_prompt("reviewer", tweaked)
+    assert "gadgets" not in render_prompt("reviewer", web)

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+from typing import Mapping
+
 from src.profiles.types import (
     DemoFixture,
     Layout,
@@ -82,44 +85,47 @@ _REACT_NATIVE_SIGNALS = (
 )  # fmt: skip
 
 # Prompt passages (verbatim from the pre-profile prompts: mobile parity).
-_PROMPT_VARS = {
-    "app_kind": "mobile applications",
-    "platform_selection": (
-        "- **React Native** — content, social, e-commerce, marketplace, "
-        "booking/delivery,\n"
-        "  and MVP/time-to-market apps where a shared JS ecosystem and fast "
-        "iteration win.\n"
-        "- **Flutter** — performance-critical, animation/graphics-heavy, gaming, "
-        "AR/VR, or\n"
-        "  pixel-perfect custom-UI apps where a compiled engine and rich "
-        "rendering win.\n"
-        "- **Native (iOS/Android)** — only when deep platform-specific "
-        "capabilities or\n"
-        "  strict performance/hardware requirements clearly demand it."
-    ),
-    "state_management_examples": (
-        "e.g. Redux Toolkit or Zustand for React Native; Riverpod or Bloc for Flutter"
-    ),
-    "platform_ids": "`react-native`, `flutter`,\n  `native-ios`, `native-android`",
-    "path_examples": "`src/App.tsx`, `lib/main.dart`",
-    "scaffold_examples": "`package.json` / `pubspec.yaml`",
-    "coder_extra_rules": "",
-    "widget_test_kind": (
-        "- **widget** — UI component/widget rendering and interaction (Flutter "
-        "widget\n"
-        "  tests; component tests for React Native).\n"
-    ),
-    "test_framework_conventions": (
-        "- **React Native / TypeScript** — Jest + React Native Testing Library. "
-        "Test\n"
-        "  files live next to source as `*.test.ts(x)` or under `__tests__/`. Use\n"
-        "  `describe`/`it`/`expect`; mock native modules and network calls.\n"
-        "- **Flutter / Dart** — `flutter_test` (and `integration_test` for flows). "
-        "Test\n"
-        "  files under `test/` ending in `_test.dart`; use `testWidgets` for "
-        "widget tests."
-    ),
-}
+_PROMPT_VARS: Mapping[str, str] = MappingProxyType(
+    {
+        "app_kind": "mobile applications",
+        "platform_selection": (
+            "- **React Native** — content, social, e-commerce, marketplace, "
+            "booking/delivery,\n"
+            "  and MVP/time-to-market apps where a shared JS ecosystem and fast "
+            "iteration win.\n"
+            "- **Flutter** — performance-critical, animation/graphics-heavy, gaming, "
+            "AR/VR, or\n"
+            "  pixel-perfect custom-UI apps where a compiled engine and rich "
+            "rendering win.\n"
+            "- **Native (iOS/Android)** — only when deep platform-specific "
+            "capabilities or\n"
+            "  strict performance/hardware requirements clearly demand it."
+        ),
+        "state_management_examples": (
+            "e.g. Redux Toolkit or Zustand for React Native; Riverpod or Bloc for Flutter"
+        ),
+        "platform_ids": "`react-native`, `flutter`,\n  `native-ios`, `native-android`",
+        "path_examples": "`src/App.tsx`, `lib/main.dart`",
+        "scaffold_examples": "`package.json` / `pubspec.yaml`",
+        "coder_extra_rules": "",
+        "test_kind_union": "`unit`|`widget`|`integration`",
+        "widget_test_kind": (
+            "- **widget** — UI component/widget rendering and interaction (Flutter "
+            "widget\n"
+            "  tests; component tests for React Native).\n"
+        ),
+        "test_framework_conventions": (
+            "- **React Native / TypeScript** — Jest + React Native Testing Library. "
+            "Test\n"
+            "  files live next to source as `*.test.ts(x)` or under `__tests__/`. Use\n"
+            "  `describe`/`it`/`expect`; mock native modules and network calls.\n"
+            "- **Flutter / Dart** — `flutter_test` (and `integration_test` for flows). "
+            "Test\n"
+            "  files under `test/` ending in `_test.dart`; use `testWidgets` for "
+            "widget tests."
+        ),
+    }
+)
 
 MOBILE_PROFILE = TargetProfile(
     id="mobile",
