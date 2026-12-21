@@ -155,6 +155,13 @@ def _python_requirement(line: str) -> str:
     return without_comment.split(";", 1)[0].strip()
 
 
+def _is_pinned(req: str) -> bool:
+    """True for an exact ``==`` pin; ``==1.*`` wildcards are not."""
+    if "==" not in req:
+        return False
+    return "*" not in req.split("==", 1)[1]
+
+
 def _audit_requirements(path: str, content: str) -> list[str]:
     """Flag requirement lines not pinned with ``==`` (options/comments skipped)."""
     notes: list[str] = []
@@ -163,7 +170,7 @@ def _audit_requirements(path: str, content: str) -> list[str]:
         if not line or line.startswith(("#", "-")):
             continue
         req = _python_requirement(line)
-        if req and "==" not in req:
+        if req and not _is_pinned(req):
             notes.append(f"{path}: '{req}' is not pinned with '=='.")
     return notes
 
@@ -193,7 +200,7 @@ def _audit_pyproject(content: str) -> list[str]:
             if not isinstance(dep, str):
                 continue
             req = _python_requirement(dep)
-            if req and "==" not in req:
+            if req and not _is_pinned(req):
                 notes.append(
                     f"pyproject.toml {section}: '{req}' is not pinned with '=='."
                 )

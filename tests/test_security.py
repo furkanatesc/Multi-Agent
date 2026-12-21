@@ -511,3 +511,14 @@ def test_pyproject_without_project_table_is_flagged_not_audited() -> None:
     assert len(notes) == 1
     assert "no [project] table" in notes[0]
     assert "not audited" in notes[0]
+
+
+def test_python_wildcard_equals_pin_is_not_pinned() -> None:
+    req = check_dependencies_tool({"requirements.txt": "pkg==1.*\nok==1.2.3\n"})
+    assert "pkg==1.*" in req.output
+    assert "ok==1.2.3" not in req.output
+    toml = check_dependencies_tool(
+        {"pyproject.toml": '[project]\nname="x"\ndependencies=["w==2.*","e==2.0"]\n'}
+    )
+    assert "w==2.*" in toml.output
+    assert "e==2.0" not in toml.output
