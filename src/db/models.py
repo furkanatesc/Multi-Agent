@@ -53,6 +53,7 @@ class Project(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
     platform: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    profile: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
 
     # Latest Architect ADR / spec snapshot.

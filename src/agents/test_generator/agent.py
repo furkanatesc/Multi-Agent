@@ -33,6 +33,9 @@ from src.core.logging import logger
 from src.integrations.docker_runner import DockerError, DockerRunner
 from src.integrations.litellm_client import LiteLLMClient
 from src.orchestrator.state import AgentState
+from src.profiles import get_profile
+from src.profiles.prompts import render_prompt
+from src.profiles.types import Toolchain
 
 # Coverage target (also stated in the prompt); overridable via guardrails.yaml.
 _DEFAULT_TARGET_COVERAGE = 70.0
@@ -40,11 +43,9 @@ _DEFAULT_TARGET_COVERAGE = 70.0
 _MAX_PROMPT_CHARS = 24_000
 
 
-@lru_cache(maxsize=1)
-def _load_system_prompt() -> str:
-    """Load (and cache) the Test Generator system prompt from config/prompts/."""
-    path = settings.BASE_DIR / "config" / "prompts" / "test_generator_system.md"
-    return path.read_text(encoding="utf-8")
+def _load_system_prompt(profile_id: Optional[str] = None) -> str:
+    """Render the Test Generator system prompt for ``profile_id`` (None -> mobile)."""
+    return render_prompt("test_generator", get_profile(profile_id))
 
 
 @lru_cache(maxsize=1)
@@ -53,11 +54,9 @@ def _suite_schema_json() -> str:
     return json.dumps(TestSuite.model_json_schema())
 
 
-def _kinds_for(platform: Optional[str]) -> list[TestKind]:
-    """Which test kinds to request for a platform (Flutter adds widget tests)."""
-    if platform == "flutter":
-        return ["unit", "widget", "integration"]
-    return ["unit", "integration"]
+def _toolchain_or_mobile(toolchain: Optional[Toolchain]) -> Toolchain:
+    """Return ``toolchain``, or the mobile default (public helpers only)."""
+    return toolchain or get_profile(None).spec_for(None).toolchain
 
 
 class TestGeneratorAgent(BaseAgent):
@@ -74,6 +73,7 @@ class TestGeneratorAgent(BaseAgent):
         target_coverage: Optional[float] = None,
     ) -> None:
         super().__init__(client)
+        self._prompt_override = system_prompt or None
         self._system_prompt = system_prompt or _load_system_prompt()
         self._docker_runner = docker_runner
         self.target_coverage = float(
@@ -82,21 +82,37 @@ class TestGeneratorAgent(BaseAgent):
             else settings.guardrails.get("min_test_coverage", _DEFAULT_TARGET_COVERAGE)
         )
 
+    def use_profile(self, profile_id: Optional[str]) -> None:
+        """Render the system prompt for ``profile_id`` (None -> mobile).
+
+        An explicit ``system_prompt`` passed to the constructor always wins.
+        """
+        if self._prompt_override is None:
+            self._system_prompt = _load_system_prompt(profile_id)
+
     # --- public API (per sprint plan) ------------------------------------- #
 
-    def generate_unit_tests(self, files: dict[str, str]) -> tuple[TestSuite, float]:
-        """Generate unit tests for the given source files."""
-        return self._generate(files, ["unit"])
+    # These helpers are the standalone (pre-profile) public API. When no
+    # ``toolchain`` is given they explicitly use the mobile default toolchain;
+    # the graph path (``run``) always passes the active profile's toolchain.
 
-    def generate_widget_tests(self, files: dict[str, str]) -> tuple[TestSuite, float]:
+    def generate_unit_tests(
+        self, files: dict[str, str], toolchain: Optional[Toolchain] = None
+    ) -> tuple[TestSuite, float]:
+        """Generate unit tests for the given source files."""
+        return self._generate(files, ["unit"], _toolchain_or_mobile(toolchain))
+
+    def generate_widget_tests(
+        self, files: dict[str, str], toolchain: Optional[Toolchain] = None
+    ) -> tuple[TestSuite, float]:
         """Generate widget/component tests for the given source files."""
-        return self._generate(files, ["widget"])
+        return self._generate(files, ["widget"], _toolchain_or_mobile(toolchain))
 
     def generate_integration_tests(
-        self, files: dict[str, str]
+        self, files: dict[str, str], toolchain: Optional[Toolchain] = None
     ) -> tuple[TestSuite, float]:
         """Generate integration tests for the given source files."""
-        return self._generate(files, ["integration"])
+        return self._generate(files, ["integration"], _toolchain_or_mobile(toolchain))
 
     # --- graph node entry point ------------------------------------------- #
 
@@ -107,13 +123,15 @@ class TestGeneratorAgent(BaseAgent):
         state reducer) and sets ``tests_passed`` from the coverage check when it
         could run, else leaves the pipeline flowing.
         """
+        self.use_profile(state.get("profile"))
         files = state.get("source_code") or {}
-        platform = state.get("platform")
+        spec = get_profile(state.get("profile")).spec_for(state.get("platform"))
+        toolchain = spec.toolchain
 
-        suite, cost = self._generate(files, _kinds_for(platform))
+        suite, cost = self._generate(files, list(spec.test_kinds), toolchain)
         test_files = {f.path: f.content for f in suite.files}
 
-        coverage = self._measure_coverage({**files, **test_files}, platform)
+        coverage = self._measure_coverage({**files, **test_files}, toolchain)
         if coverage.available:
             tests_passed = coverage.percent >= self.target_coverage
             cov_note = (
@@ -150,10 +168,13 @@ class TestGeneratorAgent(BaseAgent):
     # --- internals -------------------------------------------------------- #
 
     def _generate(
-        self, files: dict[str, str], kinds: list[TestKind]
+        self,
+        files: dict[str, str],
+        kinds: list[TestKind],
+        toolchain: Toolchain,
     ) -> tuple[TestSuite, float]:
         """Ask the LLM for a structured :class:`TestSuite` of the given kinds."""
-        structure = analyze_code_structure_tool(files)
+        structure = analyze_code_structure_tool(files, toolchain)
         kinds_str = ", ".join(kinds)
         messages = [
             {"role": "system", "content": self._system_prompt},
@@ -172,13 +193,13 @@ class TestGeneratorAgent(BaseAgent):
         return self.complete_structured(messages, TestSuite)
 
     def _measure_coverage(
-        self, files: dict[str, str], platform: Optional[str]
+        self, files: dict[str, str], toolchain: Toolchain
     ) -> CoverageResult:
         """Run coverage in Docker if reachable, else report unavailable."""
         runner = self._runner()
         if runner is None:
             return CoverageResult(available=False, percent=0.0, output="")
-        return run_coverage_tool(runner, files, platform)
+        return run_coverage_tool(runner, files, toolchain)
 
     def _runner(self) -> Optional[DockerRunner]:
         """Return a DockerRunner, or ``None`` if the daemon is unavailable."""

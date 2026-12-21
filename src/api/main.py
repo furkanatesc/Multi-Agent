@@ -30,6 +30,7 @@ from src.observability.langsmith_tracer import configure_tracing, is_tracing_ena
 from src.orchestrator.demo import build_demo_graph
 from src.orchestrator.graph import build_graph
 from src.orchestrator.state import UserRequest, create_initial_state
+from src.profiles.registry import list_profiles
 
 _DEFAULT_DEMO_DELAY = 0.4
 
@@ -79,17 +80,35 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
         payload, content_type = metrics.render()
         return Response(content=payload, media_type=content_type)
 
+    @app.get("/api/profiles", tags=["pipeline"])
+    def get_profiles() -> dict[str, Any]:
+        """List the available target profiles in registry order."""
+        return {
+            "profiles": [
+                {
+                    "id": p.id,
+                    "display_name": p.display_name,
+                    "description": p.description,
+                    "default_platform": p.default_platform,
+                    "platforms": [{"id": s.id, "label": s.label} for s in p.platforms],
+                }
+                for p in list_profiles()
+            ]
+        }
+
     @app.post("/api/projects", tags=["pipeline"])
     async def start_project(
         request: UserRequest, mode: Literal["real", "demo"] = "real"
     ) -> dict[str, Any]:
         """Start a run in the background; return its id + mode immediately."""
         project_id = str(uuid4())
-        record = manager.create(project_id, mode, request.prompt)
+        record = manager.create(project_id, mode, request.prompt, request.profile)
         config = _thread_config(project_id)
         initial = create_initial_state(request, project_id=project_id)
         if mode == "demo":
-            graph = build_demo_graph(delay=app.state.demo_delay)
+            graph = build_demo_graph(
+                delay=app.state.demo_delay, profile=request.profile
+            )
         else:
             graph = real_graph
         record.task = asyncio.create_task(
@@ -114,6 +133,7 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
             "project_id": record.project_id,
             "mode": record.mode,
             "prompt": record.prompt,
+            "profile": record.profile,
             "status": record.status,
             "awaiting_hitl": record.awaiting_hitl,
             "hitl": record.hitl_payload,

@@ -1,0 +1,13 @@
+# Runtime image for linting/testing generated Python CLI projects.
+#
+# The generated project carries its own pyproject.toml; this image only provides
+# the Python toolchain. The inner loop streams the project files in at runtime and
+# runs `pip install -e ".[dev]"` + ruff + pytest, so nothing project-specific is
+# baked here.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir ruff==0.17.8 pytest==9.1.0 pytest-cov==7.1.0
+
+CMD ["sleep", "infinity"]

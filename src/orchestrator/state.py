@@ -19,14 +19,15 @@ from typing import Annotated, Any, Literal, Optional, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from src.profiles.registry import get_profile
+from src.profiles.types import Platform as Platform  # re-exported
+from src.profiles.types import ProfileId as ProfileId  # re-exported
 
 # --------------------------------------------------------------------------- #
 # Type aliases
 # --------------------------------------------------------------------------- #
-
-Platform = Literal["react-native", "flutter", "native-ios", "native-android"]
-"""Supported target mobile platforms."""
 
 WorkflowStatus = Literal[
     "pending",
@@ -116,6 +117,9 @@ class AgentState(TypedDict, total=False):
     platform: Optional[Platform]
     """Resolved/preferred target platform (may start as a user hint)."""
 
+    profile: ProfileId
+    """Target profile (mobile/web/desktop/cli) selecting toolchain + prompts."""
+
     # --- Agent outputs (overwrite channels) -------------------------------- #
     architecture_spec: Optional[dict[str, Any]]
     """Architect ADR output (validated against agent schemas in S3)."""
@@ -174,6 +178,9 @@ class UserRequest(BaseModel):
     """Validated external input that kicks off a project run."""
 
     prompt: str = Field(min_length=1, description="Natural-language app idea/spec.")
+    profile: ProfileId = Field(
+        default="mobile", description="Target profile (defaults to mobile)."
+    )
     platform: Optional[Platform] = Field(
         default=None, description="Optional preferred target platform."
     )
@@ -185,6 +192,18 @@ class UserRequest(BaseModel):
         gt=0,
         description="Per-project budget override (defaults to guardrails).",
     )
+
+    @model_validator(mode="after")
+    def _platform_belongs_to_profile(self) -> "UserRequest":
+        """Reject a platform hint that the chosen profile does not offer."""
+        if self.platform is not None:
+            allowed = get_profile(self.profile).platform_ids()
+            if self.platform not in allowed:
+                raise ValueError(
+                    f"platform '{self.platform}' is not valid for profile "
+                    f"'{self.profile}' (expected one of {list(allowed)})"
+                )
+        return self
 
 
 class AgentResponse(BaseModel):
@@ -230,6 +249,7 @@ def create_initial_state(
         project_id=project_id,
         prompt=request.prompt,
         platform=request.platform,
+        profile=request.profile,
         architecture_spec=None,
         review_notes=None,
         review_decision=None,

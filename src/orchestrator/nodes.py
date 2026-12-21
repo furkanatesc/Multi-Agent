@@ -109,7 +109,7 @@ def inner_loop_check(state: AgentState) -> dict[str, Any]:
     cap is reached.
     """
     result = InnerLoopRunner().run(
-        state.get("source_code") or {}, state.get("platform")
+        state.get("source_code") or {}, state.get("platform"), state.get("profile")
     )
     verdict = "passed" if result.passed else "failed"
     metrics.record_loop("inner", result.iterations)

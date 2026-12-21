@@ -77,9 +77,7 @@ def test_run_result_passed_requires_both() -> None:
 
 
 def test_run_checks_passes_and_cleans_up() -> None:
-    container = _FakeContainer(
-        {"lint": (0, b"lint ok"), "test": (0, b"tests ok")}
-    )
+    container = _FakeContainer({"lint": (0, b"lint ok"), "test": (0, b"tests ok")})
     runner = _runner_with(container)
 
     result = runner.run_checks(
@@ -128,9 +126,7 @@ def test_timeout_wraps_commands() -> None:
 
 
 def test_lint_failure_reported() -> None:
-    container = _FakeContainer(
-        {"lint": (1, b"eslint error"), "test": (0, b"")}
-    )
+    container = _FakeContainer({"lint": (1, b"eslint error"), "test": (0, b"")})
     runner = _runner_with(container)
 
     result = runner.run_checks({}, image="img", lint_cmd="lint", test_cmd="test")
@@ -205,9 +201,7 @@ def test_run_command_wraps_timeout() -> None:
 
 
 def test_run_command_install_short_circuits() -> None:
-    container = _FakeContainer(
-        {"pip install": (1, b"pip ERR"), "semgrep": (0, b"")}
-    )
+    container = _FakeContainer({"pip install": (1, b"pip ERR"), "semgrep": (0, b"")})
     runner = _runner_with(container)
 
     result = runner.run_command(

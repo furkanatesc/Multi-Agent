@@ -167,9 +167,7 @@ def test_submit_review_returns_id() -> None:
     repo.get_pull.return_value = pr
     client, _ = _client_with_repo(repo)
 
-    review_id = client.submit_review(
-        "owner/repo", 7, "APPROVE", "lgtm", comments=[]
-    )
+    review_id = client.submit_review("owner/repo", 7, "APPROVE", "lgtm", comments=[])
 
     assert review_id == 123
     _, kwargs = pr.create_review.call_args

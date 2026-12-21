@@ -105,3 +105,47 @@ def test_main_exits_when_no_llm_key(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *a, **k: pytest.fail("run() should not be called without a key"),
     )
     assert main(["--prompt", "an app"]) == 1
+
+
+def test_cli_rejects_mismatched_profile_platform() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["-p", "x", "--profile", "web", "--platform", "flutter"])
+    assert exc.value.code == 2
+
+
+def test_cli_profile_flag_reaches_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--profile web` is forwarded by main() to run() (no LLM, no Docker)."""
+    monkeypatch.setattr(
+        "src.__main__.check_environment",
+        lambda: EnvReport(has_llm_key=True, docker_up=True),
+    )
+    captured: dict[str, object] = {}
+
+    def fake_run(prompt: str, platform: object, profile: object) -> object:
+        captured.update(prompt=prompt, platform=platform, profile=profile)
+        raise _StopRunError
+
+    monkeypatch.setattr("src.__main__.run", fake_run)
+    with pytest.raises(_StopRunError):
+        main(["-p", "an app", "--profile", "web"])
+    assert captured["profile"] == "web"
+
+
+class _StopRunError(Exception):
+    """Sentinel to stop main() right after run() is called."""
+
+
+def test_run_puts_profile_into_initial_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run(profile='web') seeds the initial graph state with that profile."""
+    seen: dict[str, object] = {}
+
+    class _FakeGraph:
+        def invoke(self, state: object, config: object = None) -> object:
+            seen["state"] = state
+            raise _StopRunError
+
+    monkeypatch.setattr("src.__main__.build_graph", lambda **_: _FakeGraph())
+    with pytest.raises(_StopRunError):
+        run("an app", None, "web")
+    state: dict[str, object] = seen["state"]  # type: ignore[assignment]
+    assert state["profile"] == "web"

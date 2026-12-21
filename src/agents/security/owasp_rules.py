@@ -18,9 +18,7 @@ from typing import Iterable, Literal, get_args
 # Type aliases (shared with the schemas as the single source of truth)
 # --------------------------------------------------------------------------- #
 
-OWASPCategory = Literal[
-    "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"
-]
+OWASPCategory = Literal["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]
 """OWASP Mobile Top 10 (2024) category identifiers."""
 
 Severity = Literal["critical", "high", "medium", "low", "info"]

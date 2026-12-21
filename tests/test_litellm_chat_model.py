@@ -32,9 +32,7 @@ def _response(
     )
 
 
-def _tool_call(
-    name: str, arguments: str, call_id: str = "call_1"
-) -> SimpleNamespace:
+def _tool_call(name: str, arguments: str, call_id: str = "call_1") -> SimpleNamespace:
     """Build an OpenAI-shaped tool call entry."""
     return SimpleNamespace(
         id=call_id, function=SimpleNamespace(name=name, arguments=arguments)
@@ -89,9 +87,7 @@ def test_routes_through_client_with_model_route() -> None:
 
 def test_temperature_and_stop_forwarded() -> None:
     client = _mock_client(_response(content="x"))
-    model = LiteLLMChatModel(
-        client=client, model_route="coder-model", temperature=0.2
-    )
+    model = LiteLLMChatModel(client=client, model_route="coder-model", temperature=0.2)
     model.invoke([HumanMessage(content="u")], stop=["STOP"])
 
     _, kwargs = client.completion.call_args

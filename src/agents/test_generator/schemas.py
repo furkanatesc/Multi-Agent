@@ -8,12 +8,15 @@ map and report what was produced.
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field
 
-TestKind = Literal["unit", "widget", "integration"]
-"""The category of a generated test (widget ≈ component/UI tests)."""
+from src.profiles.types import TestKindId
+
+TestKind = TestKindId
+"""The category of a generated test (widget ≈ component/UI tests).
+
+Aliases the profiles' ``TestKindId`` so profile-declared kinds and the LLM
+schema share one source of truth (drift-guarded in the tests)."""
 
 
 class _Schema(BaseModel):

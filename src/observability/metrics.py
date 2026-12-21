@@ -100,9 +100,7 @@ def record_llm_usage(
     if prompt_tokens:
         agent_tokens_total.labels(model=model, kind="prompt").inc(prompt_tokens)
     if completion_tokens:
-        agent_tokens_total.labels(model=model, kind="completion").inc(
-            completion_tokens
-        )
+        agent_tokens_total.labels(model=model, kind="completion").inc(completion_tokens)
     if cost_usd:
         agent_cost_usd_total.labels(model=model).inc(cost_usd)
 

@@ -6,10 +6,13 @@ endpoint. Uses Starlette's ``TestClient`` (no running server).
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
+from src.agents.security.catalogs import CATALOGS
 from src.api.main import create_app
 from src.observability import metrics
+from src.profiles.registry import get_profile, list_profiles
 
 
 def _client() -> TestClient:
@@ -123,6 +126,39 @@ def test_ws_streams_full_demo_run_through_both_gates() -> None:
     assert seen_types[-1] == "completed"
 
 
+@pytest.mark.parametrize("profile_id", [p.id for p in list_profiles()])
+def test_ws_demo_run_completes_for_each_profile(profile_id: str) -> None:
+    client = _demo_client()
+    pid = client.post(
+        "/api/projects?mode=demo", json={"prompt": "x", "profile": profile_id}
+    ).json()["project_id"]
+
+    seen_types: list[str] = []
+    log_lines: list[str] = []
+    approvals = 0
+    with client.websocket_connect(f"/api/projects/{pid}/stream") as ws:
+        while True:
+            ev = ws.receive_json()
+            seen_types.append(ev["type"])
+            if ev["type"] == "log":
+                log_lines.append(ev["line"])
+            if ev["type"] == "hitl_request":
+                resp = client.post(
+                    f"/api/hitl/{pid}/approve", json={"decision": "approve"}
+                )
+                assert resp.status_code == 200
+                approvals += 1
+            if ev["type"] == "completed":
+                break
+    assert approvals == 2
+    assert seen_types[-1] == "completed"
+    assert client.get(f"/api/projects/{pid}").json()["profile"] == profile_id
+    # Profile-specific output proves the API passed the profile to the graph.
+    profile = get_profile(profile_id)
+    catalog_name = CATALOGS[profile.security_catalog].name
+    assert any(f"demo scan ({catalog_name})" in line for line in log_lines)
+
+
 def test_snapshot_reports_awaiting_after_first_gate() -> None:
     client = _demo_client()
     pid = client.post("/api/projects?mode=demo", json={"prompt": "x"}).json()[
@@ -161,3 +197,38 @@ def test_resolve_when_not_awaiting_returns_409() -> None:
                 break
     resp = client.post(f"/api/hitl/{pid}/approve", json={"decision": "approve"})
     assert resp.status_code == 409
+
+
+def test_get_profiles_lists_four_in_order() -> None:
+    body = _client().get("/api/profiles").json()
+    profiles = body["profiles"]
+    assert [p["id"] for p in profiles] == ["mobile", "web", "desktop", "cli"]
+    mobile = profiles[0]
+    assert mobile["default_platform"] == "react-native"
+    assert [p["id"] for p in mobile["platforms"]] == [
+        "react-native",
+        "flutter",
+        "native-ios",
+        "native-android",
+    ]
+    assert all(p["label"] for p in mobile["platforms"])
+    assert {"display_name", "description"} <= set(mobile)
+
+
+def test_start_rejects_mismatched_profile_platform() -> None:
+    client = _demo_client()
+    resp = client.post(
+        "/api/projects?mode=demo",
+        json={"prompt": "x", "profile": "web", "platform": "flutter"},
+    )
+    assert resp.status_code == 422
+
+
+def test_start_without_profile_is_mobile() -> None:
+    client = _demo_client()
+    pid = client.post("/api/projects?mode=demo", json={"prompt": "x"}).json()[
+        "project_id"
+    ]
+    runs = client.get("/api/projects").json()["runs"]
+    assert next(r for r in runs if r["project_id"] == pid)["profile"] == "mobile"
+    assert client.get(f"/api/projects/{pid}").json()["profile"] == "mobile"
