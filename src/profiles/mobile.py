@@ -102,7 +102,8 @@ _PROMPT_VARS: Mapping[str, str] = MappingProxyType(
             "  strict performance/hardware requirements clearly demand it."
         ),
         "state_management_examples": (
-            "e.g. Redux Toolkit or Zustand for React Native; Riverpod or Bloc for Flutter"
+            "e.g. Redux Toolkit or Zustand for React Native; "
+            "Riverpod or Bloc for Flutter"
         ),
         "platform_ids": "`react-native`, `flutter`,\n  `native-ios`, `native-android`",
         "path_examples": "`src/App.tsx`, `lib/main.dart`",

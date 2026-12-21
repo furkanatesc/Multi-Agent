@@ -52,8 +52,10 @@ _PROMPT_VARS: Mapping[str, str] = MappingProxyType(
         "test_kind_union": "`unit`|`integration`",
         "widget_test_kind": "",
         "test_framework_conventions": (
-            "- **React + Vite / TypeScript** — Vitest + React Testing Library (jsdom).\n"
-            "  Test files live next to source as `*.test.ts(x)` or under `__tests__/`.\n"
+            "- **React + Vite / TypeScript** — Vitest + React Testing Library "
+            "(jsdom).\n"
+            "  Test files live next to source as `*.test.ts(x)` or under "
+            "`__tests__/`.\n"
             "  Use `describe`/`it`/`expect`; mock network calls."
         ),
     }

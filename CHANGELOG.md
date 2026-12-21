@@ -28,12 +28,13 @@ This file is updated at every **sprint & PR closure**.
 - Mobile Architect: the user-message ADR JSON schema now lists all 7 platforms in `tech_stack.platform` (the global `Platform` union) with the new description "Target platform (must be one of the selected profile's platforms)."
 - Mobile Architect (accepted parity exception): a platform outside the profile or outside the `Platform` literal (e.g. `"react"`) used to fail the run with `AgentOutputError`; it is now coerced to `react-native` with a logged warning.
 - Mobile behaviour is otherwise unchanged (byte-identical system prompts, same toolchains and scores).
+- Tech-debt sweep: shared `JS_TOOLCHAIN` moved to `src/profiles/toolchains.py`; `docker/Dockerfile.python` tools pinned; `RunRecord.profile` typed `ProfileId`; per-profile prompt vars are immutable and the prompt cache key includes them; `{{test_kind_union}}` placeholder removes `widget` from non-mobile test-generator prompts; `select_tech_stack` coerces unknown platforms like the ADR path; `_layout_for` raises a clear `ValueError`; the Python dependency audit treats `==1.*` as unpinned.
 
 #### Notes
 
 - The alembic round trip was not run locally (Docker down); CI runs `alembic upgrade head`.
 - The dashboard profile picker is PR-B (React 19 + EVA-UI migration).
-- Test suite at PR-A completion: 379 passed, 1 skipped.
+- Test suite at PR-A completion: 390 passed, 1 skipped.
 
 ---
 

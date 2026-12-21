@@ -57,7 +57,8 @@ _PROMPT_VARS: Mapping[str, str] = MappingProxyType(
         "test_framework_conventions": (
             "- **Electron / TypeScript** — Vitest. Test files live next to source as\n"
             "  `*.test.ts(x)` or under `__tests__/`. Use `describe`/`it`/`expect`.\n"
-            "- Never launch Electron in tests: mock the `electron` module and test the\n"
+            "- Never launch Electron in tests: mock the `electron` module and test "
+            "the\n"
             "  plain TypeScript logic directly, so tests run without a display\n"
             "  (no Xvfb, no GUI)."
         ),
