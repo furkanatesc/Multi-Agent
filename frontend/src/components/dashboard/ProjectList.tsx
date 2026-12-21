@@ -22,7 +22,7 @@ export default function ProjectList() {
         <p className="dash-err" style={{ color: 'var(--eu-muted)' }}>No runs yet.</p>
       ) : (
         <div className="eu-table-wrap">
-          <table className="eu-table">
+          <table className="eu-table dash-runs">
             <thead>
               <tr><th>Run</th><th>Profile</th><th>Status</th></tr>
             </thead>
@@ -40,7 +40,7 @@ export default function ProjectList() {
                     </button>
                   </td>
                   <td>
-                    <span className="dash-profile-tag">{r.profile}</span>
+                    {r.profile ? <span className="eu-badge">{r.profile}</span> : null}
                   </td>
                   <td>
                     <EvaStatusPlate tone={statusTone(r.status)} label={r.status} live={false} />

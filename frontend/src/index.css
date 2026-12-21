@@ -29,4 +29,8 @@ html, body, #root { margin: 0; min-height: 100vh; }
 .eu-shell { min-height: 100vh; background: var(--eu-bg); color: var(--eu-ink); }
 .dash-label { font: 700 11px/1 var(--eva-telop), var(--eva-geist), sans-serif; letter-spacing: 0.2em; text-transform: uppercase; color: var(--eu-muted); }
 .dash-profile-desc { margin: 0; font: 400 12px/1.4 var(--eva-mono), monospace; color: var(--eu-muted); }
-.dash-profile-tag { font: 700 11px/1 var(--eva-telop), var(--eva-geist), sans-serif; letter-spacing: 0.12em; text-transform: uppercase; color: var(--eu-accent); border: 1px solid var(--eu-border); padding: 3px 6px; }
+.dash-runs { table-layout: fixed; }
+.dash-runs th:nth-child(2), .dash-runs td:nth-child(2) { width: 5.5rem; }
+.dash-runs th:nth-child(3), .dash-runs td:nth-child(3) { width: 8.5rem; }
+.dash-runs td { overflow: hidden; padding: 9px 6px; }
+.dash-runs th { padding: 9px 6px; }

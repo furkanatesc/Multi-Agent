@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Textarea } from '@ui-sdk/react/textarea'
 import {
@@ -23,12 +23,30 @@ export default function ProjectForm() {
   const [demo, setDemo] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [profilesState, setProfilesState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [profilesError, setProfilesError] = useState<string | null>(null)
 
-  useEffect(() => {
-    loadProfiles().catch((err) => setError(`Could not load profiles: ${errMsg(err)}`))
+  const fetchProfiles = useCallback(() => {
+    setProfilesState('loading')
+    setProfilesError(null)
+    loadProfiles().then(
+      () => setProfilesState('ready'),
+      (err) => {
+        setProfilesError(errMsg(err))
+        setProfilesState('error')
+      },
+    )
   }, [loadProfiles])
 
-  const profile = profiles.find((p) => p.id === profileId) ?? profiles[0]
+  useEffect(() => {
+    fetchProfiles()
+  }, [fetchProfiles])
+
+  // Default profile is explicit: `mobile` when offered, otherwise the first one.
+  const profile =
+    profiles.find((p) => p.id === profileId) ??
+    profiles.find((p) => p.id === 'mobile') ??
+    profiles[0]
 
   function pickProfile(id: string) {
     setProfileId(id)
@@ -57,6 +75,17 @@ export default function ProjectForm() {
   return (
     <form className="dash-panel dash-stack" onSubmit={submit}>
       <span className="dash-label">Target</span>
+      {profilesState === 'loading' && <p className="dash-profile-desc">Loading profiles…</p>}
+      {profilesState === 'error' && (
+        <div className="eu-alert" data-variant="emergency" role="alert">
+          <div className="eu-alert-rail" aria-hidden />
+          <div className="eu-alert-body dash-stack">
+            <span className="eu-alert-title">PROFILES UNAVAILABLE</span>
+            <p className="eu-alert-desc">{profilesError}</p>
+            <Button type="button" className="eu-btn" onClick={fetchProfiles}>Retry</Button>
+          </div>
+        </div>
+      )}
       <RadioGroup
         value={profile?.id ?? ''}
         onValueChange={(v) => v && pickProfile(v)}
