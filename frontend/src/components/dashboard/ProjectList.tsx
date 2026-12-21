@@ -24,7 +24,7 @@ export default function ProjectList() {
         <div className="eu-table-wrap">
           <table className="eu-table">
             <thead>
-              <tr><th>Run</th><th>Status</th></tr>
+              <tr><th>Run</th><th>Profile</th><th>Status</th></tr>
             </thead>
             <tbody>
               {runs.map((r) => (
@@ -38,6 +38,9 @@ export default function ProjectList() {
                     >
                       <span className="dash-run-text">{r.prompt || r.project_id}</span>
                     </button>
+                  </td>
+                  <td>
+                    <span className="dash-profile-tag">{r.profile}</span>
                   </td>
                   <td>
                     <EvaStatusPlate tone={statusTone(r.status)} label={r.status} live={false} />

@@ -1,6 +1,6 @@
+/* Page background is painted by .eu-shell (var(--eu-bg)); --eu-* tokens are scoped to the shell, so body cannot read them. */
 :root { color-scheme: dark; }
 html, body, #root { margin: 0; min-height: 100vh; }
-body { background: Canvas; }
 
 .dash { display: flex; flex-direction: column; min-height: 100vh; gap: 16px; padding: 16px; box-sizing: border-box; }
 .dash-side { display: flex; flex-direction: column; gap: 16px; }
@@ -27,3 +27,6 @@ body { background: Canvas; }
   .dash-side { width: 22rem; flex-shrink: 0; }
 }
 .eu-shell { min-height: 100vh; background: var(--eu-bg); color: var(--eu-ink); }
+.dash-label { font: 700 11px/1 var(--eva-telop), var(--eva-geist), sans-serif; letter-spacing: 0.2em; text-transform: uppercase; color: var(--eu-muted); }
+.dash-profile-desc { margin: 0; font: 400 12px/1.4 var(--eva-mono), monospace; color: var(--eu-muted); }
+.dash-profile-tag { font: 700 11px/1 var(--eva-telop), var(--eva-geist), sans-serif; letter-spacing: 0.12em; text-transform: uppercase; color: var(--eu-accent); border: 1px solid var(--eu-border); padding: 3px 6px; }

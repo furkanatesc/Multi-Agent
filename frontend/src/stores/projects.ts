@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type {
-  HitlPayload, Metrics, NodeName, NodeStatus, RunSummary, StreamEvent,
+  HitlPayload, Metrics, NodeName, NodeStatus, Profile, RunSummary, StreamEvent,
 } from '../types'
 import * as api from '../services/api'
 
@@ -11,6 +11,7 @@ export const NODE_ORDER: NodeName[] = [
 
 interface ProjectsState {
   runs: RunSummary[]
+  profiles: Profile[]
   activeId: string | null
   runStatus: string | null
   runError: string | null
@@ -25,7 +26,8 @@ interface ProjectsState {
   streamKey: number
 
   refreshList: () => Promise<void>
-  start: (prompt: string, platform: string | null, mode: api.RunMode) => Promise<void>
+  loadProfiles: () => Promise<void>
+  start: (prompt: string, profile: string, platform: string | null, mode: api.RunMode) => Promise<void>
   resetRunView: () => void
   select: (id: string) => void
   applyEvent: (ev: StreamEvent) => void
@@ -43,6 +45,7 @@ function emptyMetrics(): Metrics {
 
 export const useProjectsStore = create<ProjectsState>()((set, get) => ({
   runs: [],
+  profiles: [],
   activeId: null,
   runStatus: null,
   runError: null,
@@ -57,8 +60,11 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => ({
   async refreshList() {
     set({ runs: (await api.listProjects()).runs })
   },
-  async start(prompt, platform, mode) {
-    const { project_id } = await api.startProject(prompt, platform, mode)
+  async loadProfiles() {
+    set({ profiles: (await api.listProfiles()).profiles })
+  },
+  async start(prompt, profile, platform, mode) {
+    const { project_id } = await api.startProject(prompt, profile, platform, mode)
     await get().refreshList()
     get().select(project_id)
   },

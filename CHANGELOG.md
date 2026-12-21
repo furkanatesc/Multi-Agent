@@ -16,6 +16,12 @@ This file is updated at every **sprint & PR closure**.
 - Agent graph uses EVA Logic Flow plus per-node Status Plates; HITL uses the EVA alert, Alert Dialog confirm and Alert Flash on a new gate; metrics use Stat Tile and Meter (d3 kept only for the cost sparkline).
 - The kit's `next/font` module was replaced by a Google Fonts link plus CSS variables (`fonts.css`); the WebGPU post-processing (`eva-post`) is intentionally not installed.
 
+#### Added (Sprint 9 — PR-B — dashboard profile picker)
+
+- Profile-first project form: an EVA Segmented Control built from `GET /api/profiles` (no hard-coded list), then a platform Select filtered to that profile with `Let Architect choose` as the default (sent as `platform: null`; resets when the profile changes), then prompt, demo toggle and Build. `POST /api/projects` now sends `{prompt, profile, platform}`.
+- The run list shows a profile tag per run (`RunSummary.profile`).
+- Page background no longer uses the system `Canvas` colour; the EVA shell paints `--eu-bg`.
+
 #### Added (Sprint 9 — PR-A — TargetProfile core)
 
 - `src/profiles/` package with 4 profiles (mobile / web / desktop / cli) plus a registry.
