@@ -43,5 +43,6 @@ def setup_logging(level: str = "INFO") -> None:
         cache_logger_on_first_use=True,
     )
 
+
 setup_logging()
 logger = structlog.get_logger("multi-agent-system")

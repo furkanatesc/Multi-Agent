@@ -140,9 +140,7 @@ def test_deploy_gate_reject_aborts_run() -> None:
     initial = create_initial_state(UserRequest(prompt="app"), project_id="p1")
     final = _drive(graph, config, initial, deploy="reject")
     assert final["status"] == "failed"
-    assert not any(
-        "[deployer]" in getattr(m, "content", "") for m in final["messages"]
-    )
+    assert not any("[deployer]" in getattr(m, "content", "") for m in final["messages"])
 
 
 def test_security_critical_routes_through_hitl_then_proceeds(

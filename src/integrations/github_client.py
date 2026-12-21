@@ -204,9 +204,7 @@ class GitHubClient:
         repository = self._repo(repo)
         try:
             pr = repository.get_pull(pr_number)
-            review = pr.create_review(
-                body=body, event=event, comments=comments or []
-            )
+            review = pr.create_review(body=body, event=event, comments=comments or [])
             logger.info(
                 "GitHub review submitted",
                 repo=repo,

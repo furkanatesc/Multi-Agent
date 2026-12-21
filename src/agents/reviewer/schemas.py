@@ -38,9 +38,7 @@ class ReviewComment(_Schema):
     line: Optional[int] = Field(
         default=None, description="1-based line number, if the issue is line-specific."
     )
-    severity: ReviewSeverity = Field(
-        description="One of: blocker, major, minor, nit."
-    )
+    severity: ReviewSeverity = Field(description="One of: blocker, major, minor, nit.")
     category: str = Field(
         description="Concern area, e.g. a SOLID principle, 'clean-code', 'bug', "
         "'security', 'naming', 'tests'."
@@ -54,9 +52,7 @@ class ReviewComment(_Schema):
 class CodeReview(_Schema):
     """LLM-facing structured output: an overall summary plus all comments."""
 
-    summary: str = Field(
-        description="One-paragraph overall assessment of the change."
-    )
+    summary: str = Field(description="One-paragraph overall assessment of the change.")
     comments: list[ReviewComment] = Field(
         default_factory=list,
         description="Every review comment; an empty list means the change is clean.",

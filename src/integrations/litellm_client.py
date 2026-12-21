@@ -41,7 +41,7 @@ class LiteLLMClient:
         logger.info(
             "Initializing LiteLLM Router",
             models=[m.get("model_name") for m in self.cleaned_model_list],
-            fallbacks=fallbacks
+            fallbacks=fallbacks,
         )
 
         try:
@@ -49,7 +49,7 @@ class LiteLLMClient:
                 model_list=self.cleaned_model_list,
                 fallbacks=fallbacks,
                 num_retries=2,
-                timeout=float(settings.guardrails.get("timeout_seconds", 30))
+                timeout=float(settings.guardrails.get("timeout_seconds", 30)),
             )
         except Exception as e:
             logger.error("Failed to initialize LiteLLM Router", error=str(e))
@@ -77,10 +77,7 @@ class LiteLLMClient:
         return cleaned
 
     def completion(
-        self,
-        model: str,
-        messages: List[Dict[str, str]],
-        **kwargs: Any
+        self, model: str, messages: List[Dict[str, str]], **kwargs: Any
     ) -> Any:
         """Sends completion request using the router.
 
@@ -91,11 +88,7 @@ class LiteLLMClient:
         )
 
         try:
-            response = self.router.completion(
-                model=model,
-                messages=messages,
-                **kwargs
-            )
+            response = self.router.completion(model=model, messages=messages, **kwargs)
 
             # Extract usage and calculate cost
             usage = getattr(response, "usage", None)
@@ -117,7 +110,7 @@ class LiteLLMClient:
                         model=model,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=completion_tokens,
-                        cost_usd=cost
+                        cost_usd=cost,
                     )
                 except Exception:
                     logger.warning("Could not calculate completion cost", model=model)
@@ -148,5 +141,5 @@ class LiteLLMClient:
             "total_prompt_tokens": self.total_prompt_tokens,
             "total_completion_tokens": self.total_completion_tokens,
             "total_tokens": self.total_prompt_tokens + self.total_completion_tokens,
-            "total_cost_usd": self.total_cost_usd
+            "total_cost_usd": self.total_cost_usd,
         }

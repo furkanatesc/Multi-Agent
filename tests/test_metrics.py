@@ -14,9 +14,9 @@ def _sample(name: str, labels: dict[str, str] | None = None) -> float | None:
 
 
 def test_record_llm_usage_increments_tokens_and_cost() -> None:
-    before_prompt = _sample(
-        "agent_tokens_total", {"model": "m-test", "kind": "prompt"}
-    ) or 0.0
+    before_prompt = (
+        _sample("agent_tokens_total", {"model": "m-test", "kind": "prompt"}) or 0.0
+    )
     before_cost = _sample("agent_cost_usd_total", {"model": "m-test"}) or 0.0
 
     metrics.record_llm_usage(
@@ -26,9 +26,7 @@ def test_record_llm_usage_increments_tokens_and_cost() -> None:
     assert _sample("agent_tokens_total", {"model": "m-test", "kind": "prompt"}) == (
         before_prompt + 10
     )
-    assert _sample(
-        "agent_tokens_total", {"model": "m-test", "kind": "completion"}
-    ) == 4
+    assert _sample("agent_tokens_total", {"model": "m-test", "kind": "completion"}) == 4
     assert _sample("agent_cost_usd_total", {"model": "m-test"}) == before_cost + 0.5
 
 
