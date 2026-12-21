@@ -54,6 +54,11 @@ def _suite_schema_json() -> str:
     return json.dumps(TestSuite.model_json_schema())
 
 
+def _toolchain_or_mobile(toolchain: Optional[Toolchain]) -> Toolchain:
+    """Return ``toolchain``, or the mobile default (public helpers only)."""
+    return toolchain or get_profile(None).spec_for(None).toolchain
+
+
 class TestGeneratorAgent(BaseAgent):
     """Generates a test suite for the generated code and verifies coverage."""
 
@@ -87,19 +92,27 @@ class TestGeneratorAgent(BaseAgent):
 
     # --- public API (per sprint plan) ------------------------------------- #
 
-    def generate_unit_tests(self, files: dict[str, str]) -> tuple[TestSuite, float]:
-        """Generate unit tests for the given source files."""
-        return self._generate(files, ["unit"])
+    # These helpers are the standalone (pre-profile) public API. When no
+    # ``toolchain`` is given they explicitly use the mobile default toolchain;
+    # the graph path (``run``) always passes the active profile's toolchain.
 
-    def generate_widget_tests(self, files: dict[str, str]) -> tuple[TestSuite, float]:
+    def generate_unit_tests(
+        self, files: dict[str, str], toolchain: Optional[Toolchain] = None
+    ) -> tuple[TestSuite, float]:
+        """Generate unit tests for the given source files."""
+        return self._generate(files, ["unit"], _toolchain_or_mobile(toolchain))
+
+    def generate_widget_tests(
+        self, files: dict[str, str], toolchain: Optional[Toolchain] = None
+    ) -> tuple[TestSuite, float]:
         """Generate widget/component tests for the given source files."""
-        return self._generate(files, ["widget"])
+        return self._generate(files, ["widget"], _toolchain_or_mobile(toolchain))
 
     def generate_integration_tests(
-        self, files: dict[str, str]
+        self, files: dict[str, str], toolchain: Optional[Toolchain] = None
     ) -> tuple[TestSuite, float]:
         """Generate integration tests for the given source files."""
-        return self._generate(files, ["integration"])
+        return self._generate(files, ["integration"], _toolchain_or_mobile(toolchain))
 
     # --- graph node entry point ------------------------------------------- #
 
@@ -158,11 +171,10 @@ class TestGeneratorAgent(BaseAgent):
         self,
         files: dict[str, str],
         kinds: list[TestKind],
-        toolchain: Optional[Toolchain] = None,
+        toolchain: Toolchain,
     ) -> tuple[TestSuite, float]:
         """Ask the LLM for a structured :class:`TestSuite` of the given kinds."""
-        tc = toolchain or get_profile(None).spec_for(None).toolchain
-        structure = analyze_code_structure_tool(files, tc)
+        structure = analyze_code_structure_tool(files, toolchain)
         kinds_str = ", ".join(kinds)
         messages = [
             {"role": "system", "content": self._system_prompt},
