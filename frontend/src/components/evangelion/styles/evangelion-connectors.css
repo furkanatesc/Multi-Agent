@@ -1,0 +1,552 @@
+/* ============================================================================
+   Connectors (EvaConnectors): the nerve-connector wall
+   Every size is in cqw of the viewport, so the wall scales as one drawing:
+   1 wall unit = 0.1cqw. Bars are skewY slabs (vertical ends, sloped long
+   edges). The wall is 106cqw wide, and its track never gets narrower than
+   --cb-min, so it scrolls sideways inside the wrapper; nothing moves it but
+   the reader (scroll, shift + wheel, or drag).
+   ============================================================================ */
+.eu-cb-wrap {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #7a3a12 transparent;
+  background: #000;
+  cursor: grab;
+}
+.eu-cb-wrap[data-dragging] {
+  cursor: grabbing;
+}
+.eu-shell .eu-cb-wrap:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+
+/* the track is the whole wall (1060 units); the viewport inside it is the
+   1000 unit container the sizes are measured in */
+.eu-cb-track {
+  width: max(100%, var(--cb-min, 720px));
+}
+
+.eu-cb {
+  --cb-on: #55f0b1;
+  --cb-off: #c8150c;
+  --cb-on-edge: transparent;
+  --cb-off-edge: transparent;
+  --cb-on-core: transparent;
+  --cb-off-core: transparent;
+  --cb-tab: #e8902f;
+  --cb-trace: #c96f22;
+  --cb-trace-red: #d4180d;
+  --cb-text: #fb8d4a;
+  --cb-plate: #c8150c;
+  position: relative;
+  width: calc(100% / 1.06);
+  aspect-ratio: 1000 / 520;
+  overflow-x: visible;
+  overflow-y: clip;
+  container-type: inline-size;
+  user-select: none;
+}
+
+.eu-cb-wall {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 106cqw;
+  height: 52cqw;
+}
+
+.eu-cb-wiring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.eu-cb-trace {
+  fill: none;
+  stroke: var(--cb-trace);
+  stroke-width: 1.4px;
+  vector-effect: non-scaling-stroke;
+}
+.eu-cb-trace[data-tone="red"] {
+  stroke: var(--cb-trace-red);
+  stroke-width: 4px;
+}
+.eu-cb-node {
+  fill: var(--cb-trace);
+}
+
+/* labels: bold condensed caps, amber on black */
+.eu-cb-tx {
+  position: absolute;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+  font: 700 1.3cqw/1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.01em;
+  color: var(--cb-text);
+}
+.eu-cb-tx[data-align="r"] { transform: translate(-100%, -50%); }
+.eu-cb-tx[data-align="c"] { transform: translate(-50%, -50%); }
+.eu-cb-tx[data-kind="num"] {
+  font-size: 2.5cqw;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+.eu-cb-tx[data-kind="note"] {
+  font-size: 0.95cqw;
+  letter-spacing: 0.02em;
+}
+.eu-cb-tx[data-kind="cap"] {
+  font-size: 1.35cqw;
+  letter-spacing: 0.03em;
+}
+.eu-cb-tx[data-kind="vert"] {
+  font-size: 1cqw;
+  transform: rotate(90deg);
+  transform-origin: 0 0;
+}
+
+/* a bar: one connector. Mint seated, red severed, an amber tab on its upper left.
+   Its colours are registered custom properties so the sweep and the click
+   flicker can hold them per bar, and the themes can paint them anywhere. */
+@property --cb-fill {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --cb-edge {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --cb-core {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+.eu-cb-bar {
+  --cb-fill: var(--cb-off);
+  --cb-edge: var(--cb-off-edge);
+  --cb-core: var(--cb-off-core);
+  position: absolute;
+  width: 7.8cqw;
+  height: 2.6cqw;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  transform-origin: 0 0;
+  background-color: var(--cb-fill);
+  box-shadow: 0 0 0.7cqw color-mix(in srgb, var(--cb-fill) 36%, transparent);
+  cursor: pointer;
+  appearance: none;
+}
+.eu-cb-bar[data-engaged="true"] {
+  --cb-fill: var(--cb-on);
+  --cb-edge: var(--cb-on-edge);
+  --cb-core: var(--cb-on-core);
+}
+/* the wall runs edge to edge inside its overview card, drawn large enough to
+   read and scrolled sideways for the rest */
+.eu-dash-cb-body {
+  --cb-min: 860px;
+  padding: 0;
+}
+.eu-cb-bar:disabled {
+  cursor: default;
+}
+.eu-shell .eu-cb-bar:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.eu-cb-tab {
+  position: absolute;
+  left: -0.1cqw;
+  top: -0.72cqw;
+  width: 1.45cqw;
+  height: 1.25cqw;
+  background: var(--cb-tab);
+  box-shadow: 0 0.18cqw 0 #000;
+  pointer-events: none;
+}
+
+/* the BORDER-LINE plate lies on the bar diagonal, hazard stripes at both ends */
+.eu-cb-plate {
+  position: absolute;
+  display: flex;
+  align-items: stretch;
+  width: 10.6cqw;
+  height: 2.9cqw;
+  transform-origin: 0 0;
+  background: var(--cb-plate);
+  pointer-events: none;
+}
+.eu-cb-plate span {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  font: 700 1.85cqw/1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: var(--cb-text);
+}
+.eu-cb-hz {
+  flex: 0 0 0.8cqw;
+  background: repeating-linear-gradient(-45deg, var(--cb-tab) 0 0.22cqw, var(--cb-plate) 0.22cqw 0.44cqw);
+}
+
+/* ---- the sweep ------------------------------------------------------------
+   Every bar starts severed. A seated bar holds the severed colours for its own
+   delay (column by column, left to right, then a quick top-to-bottom run
+   inside the column) and then snaps to its seated colours: stepped, not eased.
+   The wall itself stays where the reader scrolled it. */
+.eu-cb[data-phase="sweep"] .eu-cb-bar[data-engaged="true"] {
+  animation: eu-cb-hold var(--cb-delay) step-end;
+}
+
+@keyframes eu-cb-hold {
+  from, to { --cb-fill: var(--cb-off); --cb-edge: var(--cb-off-edge); --cb-core: var(--cb-off-core); }
+}
+
+/* a clicked connector lands at once, blinks back once and lands again
+   (two names so each click restarts it) */
+.eu-cb[data-phase="done"] .eu-cb-bar[data-flip][data-engaged="true"] {
+  animation: eu-cb-seat 150ms step-end;
+}
+.eu-cb[data-phase="done"] .eu-cb-bar[data-flip][data-engaged="false"] {
+  animation: eu-cb-sever 150ms step-end;
+}
+@keyframes eu-cb-seat {
+  0%, 67% { --cb-fill: var(--cb-on); --cb-edge: var(--cb-on-edge); --cb-core: var(--cb-on-core); }
+  34% { --cb-fill: var(--cb-off); --cb-edge: var(--cb-off-edge); --cb-core: var(--cb-off-core); }
+}
+@keyframes eu-cb-sever {
+  0%, 67% { --cb-fill: var(--cb-off); --cb-edge: var(--cb-off-edge); --cb-core: var(--cb-off-core); }
+  34% { --cb-fill: var(--cb-on); --cb-edge: var(--cb-on-edge); --cb-core: var(--cb-on-core); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .eu-cb-bar:not(:disabled):hover { filter: brightness(1.2); }
+}
+
+/* ---- variant="coupling": a plug and a socket ------------------------------
+   Each connector is two halves on the bar's own axis (the skew carries the
+   slide along the slope). Severed, they stand apart and the plug's pin shows
+   in the gap. Seating slides them together with a small overshoot, then the
+   colour changes and a white tick flashes on the joint: the latch. Severing
+   pulls them apart at once. Transitions, not keyframes, so a quick re-click
+   reverses from wherever the halves are. */
+.eu-cb[data-variant="coupling"] {
+  --cb-gap: 0.55cqw;
+  --cb-latch-at: 190ms;
+  --cb-seat-ease: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.eu-cb[data-variant="coupling"] .eu-cb-bar {
+  background: transparent;
+  box-shadow: none;
+}
+.eu-cb-half {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--cb-fill);
+  box-shadow: 0 0 0.7cqw color-mix(in srgb, var(--cb-fill) 36%, transparent);
+  pointer-events: none;
+  transition: transform 160ms var(--eu-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.eu-cb-half[data-side="plug"] {
+  left: 0;
+  width: 51%;
+  transform: translateX(calc(var(--cb-gap) * -1));
+}
+.eu-cb-half[data-side="socket"] {
+  right: 0;
+  width: 47%;
+  z-index: 1;
+  transform: translateX(var(--cb-gap));
+}
+/* the plug's pin: hidden inside the socket once seated */
+.eu-cb-half[data-side="plug"]::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  top: 34%;
+  width: 0.7cqw;
+  height: 32%;
+  background: var(--cb-fill);
+}
+.eu-cb[data-variant="coupling"] .eu-cb-bar[data-engaged="true"] .eu-cb-half {
+  transform: none;
+  transition: transform 240ms var(--cb-seat-ease);
+}
+/* the colour waits for the latch; a sever shows at once */
+.eu-cb[data-variant="coupling"] .eu-cb-bar[data-engaged="true"] {
+  transition: --cb-fill 0s var(--cb-latch-at), --cb-edge 0s var(--cb-latch-at), --cb-core 0s var(--cb-latch-at);
+}
+.eu-cb[data-variant="coupling"] .eu-cb-bar[data-flip] {
+  animation: none;
+}
+.eu-cb-latch {
+  position: absolute;
+  left: 51.5%;
+  top: -18%;
+  z-index: 2;
+  width: 0.28cqw;
+  height: 136%;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+}
+.eu-cb[data-phase="done"] .eu-cb-bar[data-flip][data-engaged="true"] .eu-cb-latch {
+  animation: eu-cb-latch 200ms var(--eu-ease-out, ease-out) var(--cb-latch-at) both;
+}
+@keyframes eu-cb-latch {
+  from { opacity: 1; transform: scaleY(1.25); }
+  to { opacity: 0; transform: scaleY(1); }
+}
+/* the sweep: halves hold apart for the bar's delay, then join and latch */
+.eu-cb[data-variant="coupling"][data-phase="sweep"] .eu-cb-bar[data-engaged="true"] {
+  animation: eu-cb-hold calc(var(--cb-delay) + var(--cb-latch-at)) step-end;
+}
+.eu-cb[data-variant="coupling"][data-phase="sweep"] .eu-cb-bar[data-engaged="true"] .eu-cb-half[data-side="plug"] {
+  animation: eu-cb-join-plug 240ms var(--cb-seat-ease) var(--cb-delay) both;
+}
+.eu-cb[data-variant="coupling"][data-phase="sweep"] .eu-cb-bar[data-engaged="true"] .eu-cb-half[data-side="socket"] {
+  animation: eu-cb-join-socket 240ms var(--cb-seat-ease) var(--cb-delay) both;
+}
+.eu-cb[data-variant="coupling"][data-phase="sweep"] .eu-cb-bar[data-engaged="true"] .eu-cb-latch {
+  animation: eu-cb-latch 200ms var(--eu-ease-out, ease-out) calc(var(--cb-delay) + var(--cb-latch-at)) both;
+}
+@keyframes eu-cb-join-plug {
+  from { transform: translateX(calc(var(--cb-gap) * -1)); }
+  to { transform: none; }
+}
+@keyframes eu-cb-join-socket {
+  from { transform: translateX(var(--cb-gap)); }
+  to { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .eu-cb[data-variant="coupling"] .eu-cb-bar,
+  .eu-cb[data-variant="coupling"] .eu-cb-half {
+    transition: none !important;
+    animation: none !important;
+  }
+  .eu-cb-latch {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eu-cb-bar {
+    animation: none !important;
+  }
+}
+
+/* static unit label in the dashboard bar */
+.eu-dash-unit {
+  font: 700 14px/1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.08em;
+  color: var(--eu-ink);
+}
+
+/* with its controls gone, the harmonics card gives its whole height to the wave */
+/* the waves take whatever height the row gives the card, never less than
+   340 px, so a taller neighbour leaves no empty band above or below them */
+.eu-dash-harmonics-card > .eu-dash-harmonics {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 340px;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 0;
+}
+.eu-dash-harmonics-card > .eu-dash-harmonics > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* phones: tables tighten their cells so a four-column table fits a 390 px
+   screen without scrolling sideways */
+@media (max-width: 600px) {
+  .eu-shell .eu-table :is(th, td) { padding: 8px 7px; }
+  .eu-shell .eu-table { font-size: 11.5px; }
+  .eu-shell .eu-table th { font-size: 11px; letter-spacing: 0.04em; }
+}
+
+/* phones: a four-option control or tab row becomes a 2 × 2 grid rather than
+   wrapping one orphan onto a second row */
+@media (max-width: 600px) {
+  .eu-shell .eu-seg:has(> .eu-seg-item:nth-of-type(4)),
+  .eu-shell .eu-tablist:has(> .eu-tab:nth-of-type(4)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .eu-shell .eu-seg:has(> .eu-seg-item:nth-of-type(4)) > :not(.eu-seg-item),
+  .eu-shell .eu-tablist:has(> .eu-tab:nth-of-type(4)) > :not(.eu-tab) {
+    position: absolute;
+  }
+  .eu-shell :is(.eu-seg-item, .eu-tab) { min-height: 36px; }
+}
+
+/* touch: small controls grow a 32 px hit area (padding, not a new look) */
+@media (pointer: coarse) {
+  .eu-shell :is(.eu-crumb-btn, .eu-copy-btn, .eu-toggle, .eu-tab, .eu-cd-lamp, .eu-ac-range, .eu-seg-item) {
+    min-height: 32px;
+  }
+  .eu-shell .eu-crumb-btn {
+    display: inline-flex;
+    align-items: center;
+    padding-block: 10px;
+    margin-block: -10px;
+  }
+}
+
+
+/* ============================================================================
+   8 · CONNECTORS
+   The same wall, drawn as Fleming's hardware: every slab becomes a slim
+   outlined link with a round node at its middle, seated links are grey,
+   severed links are red with a yellow core, traces are faint hairlines and
+   the labels are small wide caps. Geometry, positions and the sweep are the
+   original's; only paint, line weight and radius change.
+   ============================================================================ */
+.eu-shell[data-fui] .eu-cb {
+  --cb-on: color-mix(in srgb, var(--fx-grey-mid) 62%, var(--fx-ink));
+  --cb-on-edge: var(--fx-grey);
+  --cb-on-core: transparent;
+  --cb-off: var(--fx-red-fill);
+  --cb-off-edge: var(--fx-red);
+  --cb-off-core: var(--fx-yellow);
+  --cb-tab: var(--fx-grey);
+  --cb-trace: var(--fx-yellow-mid);
+  --cb-trace-red: var(--fx-red);
+  --cb-text: var(--fx-yellow-mid);
+  --cb-plate: var(--fx-ink);
+}
+.eu-shell[data-fui] .eu-cb-wrap {
+  background: transparent;
+  scrollbar-color: var(--fx-line-2) transparent;
+}
+.eu-shell[data-fui] .eu-cb-trace {
+  stroke-width: 1px;
+  opacity: 0.45;
+}
+.eu-shell[data-fui] .eu-cb-trace[data-tone="red"] {
+  stroke-width: 1px;
+  opacity: 0.8;
+}
+.eu-shell[data-fui] .eu-cb-node {
+  fill: var(--fx-yellow);
+  opacity: 0.7;
+}
+.eu-shell[data-fui] .eu-cb-tx {
+  font: 600 0.72cqw/1 var(--eva-wide), sans-serif;
+  letter-spacing: 0.03em;
+}
+.eu-shell[data-fui] .eu-cb-tx:is([data-kind="note"], [data-kind="vert"]) {
+  font-size: 0.6cqw;
+  opacity: 0.75;
+}
+.eu-shell[data-fui] .eu-cb-tx[data-kind="num"] {
+  font-size: 1.15cqw;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--fx-white);
+}
+
+/* the slab itself goes clear; its middle band is drawn as a capsule */
+.eu-shell[data-fui] .eu-cb-bar {
+  background: transparent;
+  box-shadow: none;
+}
+.eu-shell[data-fui] .eu-cb-bar::before,
+.eu-shell[data-fui] .eu-cb-bar::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+.eu-shell[data-fui] .eu-cb-bar::before {
+  inset: 34% 0.1cqw;
+  border: 1px solid var(--cb-edge);
+  border-radius: 999px;
+  background: var(--cb-fill);
+}
+.eu-shell[data-fui] .eu-cb-bar::after {
+  inset: 45% 24%;
+  border-radius: 999px;
+  background: var(--cb-core);
+}
+/* the tab becomes the round node at the link's joint */
+.eu-shell[data-fui] .eu-cb-tab {
+  left: calc(50% - 0.55cqw);
+  top: calc(50% - 0.55cqw);
+  z-index: 1;
+  width: 1.1cqw;
+  height: 1.1cqw;
+  border: 1px solid var(--cb-edge);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--cb-edge) 0 24%, var(--fx-ink) 30%);
+  box-shadow: none;
+}
+/* coupling: the capsule splits into a plug end and a socket end; the round
+   node rides on the plug's tip, so it meets the socket at the joint */
+.eu-shell[data-fui] .eu-cb[data-variant="coupling"] .eu-cb-bar::before,
+.eu-shell[data-fui] .eu-cb[data-variant="coupling"] .eu-cb-bar::after {
+  content: none;
+}
+.eu-shell[data-fui] .eu-cb-half {
+  top: 34%;
+  bottom: 34%;
+  border: 1px solid var(--cb-edge);
+  box-shadow: none;
+}
+.eu-shell[data-fui] .eu-cb-half[data-side="plug"] {
+  border-right: 0;
+  border-radius: 999px 0 0 999px;
+}
+.eu-shell[data-fui] .eu-cb-half[data-side="socket"] {
+  border-left: 0;
+  border-radius: 0 999px 999px 0;
+}
+.eu-shell[data-fui] .eu-cb-half[data-side="plug"]::after {
+  top: 30%;
+  height: 40%;
+  width: 0.6cqw;
+  background: var(--cb-edge);
+}
+.eu-shell[data-fui] .eu-cb-half .eu-cb-tab {
+  left: calc(100% - 0.55cqw);
+}
+.eu-shell[data-fui] .eu-cb-latch {
+  top: 10%;
+  height: 80%;
+  width: 1px;
+}
+.eu-shell[data-fui] .eu-cb-bar:focus-visible {
+  outline: 1px solid var(--fx-yellow);
+  outline-offset: 1px;
+}
+
+/* the border line is the one pale plate: an outline with hatched ends */
+.eu-shell[data-fui] .eu-cb-plate {
+  height: 1.5cqw;
+  margin-top: 0.55cqw;
+  border: 1px solid var(--fx-white);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.eu-shell[data-fui] .eu-cb-plate span {
+  font: 600 0.72cqw/1 var(--eva-wide), sans-serif;
+  letter-spacing: 0.03em;
+  color: var(--fx-white);
+}
+.eu-shell[data-fui] .eu-cb-hz {
+  flex-basis: 0.9cqw;
+  background: repeating-linear-gradient(-45deg, var(--fx-grey-mid) 0 1px, transparent 1px 0.25cqw);
+}

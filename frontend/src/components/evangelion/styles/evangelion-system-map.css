@@ -1,0 +1,450 @@
+/* EvaSystemMap: the extendable system diagram. Original look first, then [data-fui] overrides. */
+
+/* EVA-UI · SYSTEM MAP (components/evangelion/system-map.tsx)
+   After the show's three-computer decision screen: flat cel slabs with
+   thick orange frames, black bars with orange edges, a centre plate, a file
+   block in the corner, kanji verdict plates. One SVG for every theme; only
+   colour, type and line weight change here.
+
+   1 original · 2 FUI (modern + mono, --fx-* only) · 3 mono tweaks. */
+
+/* ============================================================================
+   1 · ORIGINAL
+   ============================================================================ */
+.eu-sysmap {
+  --sm-frame: #f08724;
+  --sm-ink: #060405;
+  --sm-ok: #5ee39b;
+  --sm-ok-ink: #04140a;
+  --sm-warn: #f2b01e;
+  --sm-warn-ink: #1d1200;
+  --sm-fail: #d6221a;
+  --sm-fail-ink: #2c0402;
+  --sm-fail-block: #7d0c07;
+  --sm-idle: #9cc8f2;
+  --sm-idle-ink: #0a1a33;
+  --sm-off: #140b09;
+  --sm-off-line: #6b3a14;
+  --sm-off-ink: rgba(244, 232, 220, 0.42);
+  --sm-select: #f4e8dc;
+
+  position: relative;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.eu-sysmap-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  font-family: var(--eva-telop), "Barlow Condensed", sans-serif;
+  user-select: none;
+}
+
+.eu-sysmap text {
+  font-size: calc(var(--fs, 12) * 1px);
+}
+
+/* ---- group frames ------------------------------------------------------- */
+.eu-sm-group-frame {
+  fill: none;
+  stroke: rgba(240, 135, 36, 0.32);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+.eu-sm-group-label {
+  fill: var(--sm-frame);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  --fs: 11;
+}
+
+/* ---- bars --------------------------------------------------------------- */
+.eu-sm-bar,
+.eu-sm-bar polygon {
+  fill: #5a2a06;
+  stroke: var(--sm-frame);
+  stroke-width: 2.5;
+  stroke-linejoin: miter;
+}
+.eu-sm-bar[data-state="warn"] {
+  fill: #2e2000;
+  stroke: var(--sm-warn);
+}
+.eu-sm-bar[data-state="severed"] polygon {
+  fill: var(--sm-fail);
+  stroke: #ff5a3c;
+}
+/* outside the triad the bars run thinner: solid flat orange, not hollow */
+.eu-sysmap:not([data-layout="triad"]) .eu-sm-bar[data-state="ok"] {
+  fill: var(--sm-frame);
+  stroke: none;
+}
+.eu-sysmap:not([data-layout="triad"]) .eu-sm-bar[data-state="warn"] {
+  fill: var(--sm-warn);
+  stroke: none;
+}
+.eu-sysmap:not([data-layout="triad"]) .eu-sm-bar[data-state="severed"] polygon {
+  stroke: none;
+}
+.eu-sysmap:not([data-layout="triad"]) .eu-sm-packet {
+  fill: var(--sm-ink);
+}
+.eu-sm-trace {
+  stroke: var(--sm-off-line);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 5;
+}
+.eu-sm-packet {
+  fill: var(--sm-ok);
+}
+.eu-sm-packet[data-state="warn"] {
+  fill: var(--sm-warn);
+}
+.eu-sm-link-label rect {
+  fill: var(--sm-ink);
+  stroke: var(--sm-frame);
+  stroke-width: 1;
+}
+.eu-sm-link-label text {
+  fill: var(--sm-frame);
+  font-family: var(--eva-mono), monospace;
+  letter-spacing: 0.06em;
+}
+.eu-sm-link-label[data-state="severed"] rect { stroke: var(--sm-fail); }
+.eu-sm-link-label[data-state="severed"] text { fill: var(--sm-fail); }
+.eu-sm-link-label[data-state="offline"] rect { stroke: var(--sm-off-line); }
+.eu-sm-link-label[data-state="offline"] text { fill: var(--sm-off-ink); }
+
+/* ---- slabs -------------------------------------------------------------- */
+.eu-sm-slab,
+.eu-sm-core {
+  cursor: pointer;
+  outline: none;
+}
+.eu-sm-slab-shape {
+  fill: var(--sm-ok);
+  stroke: var(--sm-frame);
+  stroke-width: 3;
+  stroke-linejoin: miter;
+}
+.eu-sysmap:not([data-layout="triad"]) .eu-sm-slab-shape { stroke-width: 2; }
+.eu-sm-slab-label {
+  fill: var(--sm-ok-ink);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.eu-sm-slab-value {
+  fill: var(--sm-ok-ink);
+  font-family: var(--eva-mono), monospace;
+  letter-spacing: 0.04em;
+  opacity: 0.8;
+}
+
+.eu-sm-slab[data-status="warn"] .eu-sm-slab-shape { fill: var(--sm-warn); }
+.eu-sm-slab[data-status="warn"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--sm-warn-ink); }
+.eu-sm-slab[data-status="fail"] .eu-sm-slab-shape { fill: var(--sm-fail); }
+.eu-sm-slab[data-status="fail"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--sm-fail-ink); }
+.eu-sm-slab[data-status="idle"] .eu-sm-slab-shape { fill: var(--sm-idle); }
+.eu-sm-slab[data-status="idle"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--sm-idle-ink); }
+.eu-sm-slab[data-status="offline"] .eu-sm-slab-shape {
+  fill: var(--sm-off);
+  stroke: var(--sm-off-line);
+  stroke-dasharray: 6 4;
+}
+.eu-sm-slab[data-status="offline"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--sm-off-ink); }
+.eu-sm-breach rect { fill: var(--sm-fail-block); }
+/* the breach blocks belong to the failed fill; hide them mid-flicker */
+.eu-sm-slab:not([data-status="fail"]) .eu-sm-breach { display: none; }
+
+.eu-sm-slab[data-selected] .eu-sm-slab-shape,
+.eu-sm-slab:focus-visible .eu-sm-slab-shape {
+  stroke: var(--sm-select);
+  stroke-width: 4;
+}
+@media (hover: hover) {
+  .eu-sm-slab:hover .eu-sm-slab-shape { stroke: var(--sm-select); }
+  .eu-sm-core:hover .eu-sm-core-shape { stroke: var(--sm-select); }
+}
+
+/* ---- centre plate ------------------------------------------------------- */
+.eu-sm-core-shape {
+  fill: var(--sm-ink);
+  stroke: var(--sm-frame);
+  stroke-width: 3;
+}
+.eu-sm-core-label {
+  fill: var(--sm-frame);
+  font-family: var(--eva-serif), serif;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.eu-sm-core[data-selected] .eu-sm-core-shape,
+.eu-sm-core:focus-visible .eu-sm-core-shape { stroke: var(--sm-select); }
+.eu-sm-core[data-status="fail"] .eu-sm-core-shape { fill: var(--sm-fail); }
+.eu-sm-core[data-status="fail"] .eu-sm-core-label { fill: var(--sm-fail-ink); }
+
+/* ---- verdict plates ----------------------------------------------------- */
+.eu-sm-verdict rect {
+  fill: var(--sm-ink);
+  stroke: var(--sm-frame);
+  stroke-width: 2;
+}
+.eu-sm-verdict text,
+.eu-sm-verdict-mark {
+  fill: var(--sm-ok);
+  font-family: var(--eva-mincho), serif;
+  font-weight: 800;
+}
+.eu-sm-verdict[data-verdict="reject"] rect { fill: var(--sm-fail); stroke: var(--sm-fail); }
+.eu-sm-verdict[data-verdict="reject"] text { fill: var(--sm-fail-ink); }
+.eu-sm-verdict[data-verdict="pending"] text { fill: var(--sm-warn); }
+.eu-sm-verdict-mark[data-verdict="reject"] { fill: var(--sm-fail); }
+.eu-sm-verdict-mark[data-verdict="pending"] { fill: var(--sm-warn); }
+
+/* ---- file block, title -------------------------------------------------- */
+.eu-sm-file text {
+  fill: var(--sm-frame);
+  font-family: var(--eva-mono), monospace;
+  letter-spacing: 0.06em;
+}
+.eu-sm-file text[data-strong] {
+  font-family: var(--eva-telop), sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.eu-sm-title-jp {
+  fill: var(--sm-frame);
+  font-family: var(--eva-mincho), serif;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+.eu-sm-result rect {
+  fill: var(--sm-ink);
+  stroke: var(--sm-ok);
+  stroke-width: 2;
+}
+.eu-sm-result text {
+  fill: var(--sm-ok);
+  font-family: var(--eva-mincho), serif;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.eu-sm-result[data-tone="fail"] rect { fill: var(--sm-fail); stroke: var(--sm-fail); }
+.eu-sm-result[data-tone="fail"] text { fill: var(--sm-fail-ink); }
+.eu-sm-result[data-tone="warn"] rect { stroke: var(--sm-warn); }
+.eu-sm-result[data-tone="warn"] text { fill: var(--sm-warn); }
+
+/* ---- the overview card -------------------------------------------------- */
+.eu-dash-sysmap {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  padding: 6px 12px 8px;
+}
+
+/* ---- the docs demo ------------------------------------------------------ */
+.eu-sysmap-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+.eu-sysmap-demo-meta {
+  font: 700 12px/1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.08em;
+  color: var(--eu-muted);
+}
+.eu-sysmap-demo-meta strong {
+  color: var(--eu-ink);
+}
+.eu-sysmap-demo-meta[data-hot] strong {
+  color: var(--eu-alert);
+}
+
+/* ============================================================================
+   2 · FUI (modern, mono)
+   ============================================================================ */
+.eu-shell[data-fui] .eu-sysmap {
+  --sm-select: var(--fx-white);
+}
+.eu-shell[data-fui] .eu-sysmap-svg {
+  font-family: var(--eva-geist), ui-sans-serif, system-ui, sans-serif;
+}
+/* Geist runs wider than the condensed original: the same boxes, smaller type */
+.eu-shell[data-fui] .eu-sysmap text {
+  font-size: calc(var(--fs, 12) * 0.84px);
+}
+
+.eu-shell[data-fui] .eu-sm-group-frame {
+  stroke: var(--fx-line-2);
+  stroke-dasharray: 3 4;
+}
+.eu-shell[data-fui] .eu-sm-group-label {
+  fill: var(--fx-grey);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.eu-shell[data-fui] :is(.eu-sm-bar, .eu-sm-bar polygon) {
+  fill: var(--fx-card-2);
+  stroke: var(--fx-line-2);
+  stroke-width: 1;
+}
+.eu-shell[data-fui] .eu-sm-bar[data-state="warn"] {
+  fill: var(--fx-yellow-dim);
+  stroke: var(--fx-yellow-mid);
+}
+.eu-shell[data-fui] .eu-sm-bar[data-state="severed"] polygon {
+  fill: var(--fx-red-fill);
+  stroke: var(--fx-red);
+}
+.eu-shell[data-fui] .eu-sysmap:not([data-layout="triad"]) .eu-sm-bar[data-state="ok"] {
+  fill: var(--fx-grey-mid);
+  stroke: none;
+}
+.eu-shell[data-fui] .eu-sysmap:not([data-layout="triad"]) .eu-sm-bar[data-state="warn"] {
+  fill: var(--fx-yellow-mid);
+  stroke: none;
+}
+.eu-shell[data-fui] .eu-sysmap:not([data-layout="triad"]) .eu-sm-bar[data-state="severed"] polygon {
+  fill: var(--fx-red);
+}
+.eu-shell[data-fui] .eu-sysmap:not([data-layout="triad"]) .eu-sm-packet { fill: var(--fx-yellow); }
+.eu-shell[data-fui] .eu-sm-trace {
+  stroke: var(--fx-grey-mid);
+  stroke-width: 1;
+}
+.eu-shell[data-fui] .eu-sm-packet { fill: var(--fx-yellow); }
+.eu-shell[data-fui] .eu-sm-packet[data-state="warn"] { fill: var(--fx-yellow-mid); }
+.eu-shell[data-fui] .eu-sm-link-label rect { fill: var(--fx-ink); stroke: var(--fx-line-2); }
+.eu-shell[data-fui] .eu-sm-link-label text { fill: var(--fx-grey); font-family: var(--eva-geist-mono), monospace; }
+.eu-shell[data-fui] .eu-sm-link-label[data-state="severed"] rect { stroke: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-link-label[data-state="severed"] text { fill: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-link-label[data-state="offline"] rect { stroke: var(--fx-grey-dim); }
+.eu-shell[data-fui] .eu-sm-link-label[data-state="offline"] text { fill: var(--fx-grey-mid); }
+
+.eu-shell[data-fui] .eu-sm-slab-shape {
+  fill: var(--fx-card-2);
+  stroke: var(--fx-line-2);
+  stroke-width: 1;
+}
+.eu-shell[data-fui] .eu-sysmap:not([data-layout="triad"]) .eu-sm-slab-shape { stroke-width: 1; }
+.eu-shell[data-fui] .eu-sm-slab-label {
+  fill: var(--fx-white);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.eu-shell[data-fui] .eu-sm-slab-value {
+  fill: var(--fx-grey);
+  font-family: var(--eva-geist-mono), monospace;
+  opacity: 1;
+}
+.eu-shell[data-fui] .eu-sm-slab[data-status="warn"] .eu-sm-slab-shape { fill: var(--fx-yellow-dim); stroke: var(--fx-yellow); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="warn"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--fx-yellow); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="fail"] .eu-sm-slab-shape { fill: var(--fx-red-fill); stroke: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="fail"] .eu-sm-slab-label { fill: var(--fx-white); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="fail"] .eu-sm-slab-value { fill: var(--fx-white); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="idle"] .eu-sm-slab-shape { fill: var(--fx-card); stroke: var(--fx-blue); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="idle"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--fx-blue-lit); }
+.eu-shell[data-fui] .eu-sm-slab[data-status="offline"] .eu-sm-slab-shape {
+  fill: var(--fx-ink);
+  stroke: var(--fx-grey-dim);
+  stroke-dasharray: 4 3;
+}
+.eu-shell[data-fui] .eu-sm-slab[data-status="offline"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: var(--fx-grey-mid); }
+.eu-shell[data-fui] .eu-sm-breach rect { fill: var(--fx-red); opacity: 0.35; }
+.eu-shell[data-fui] .eu-sm-slab[data-selected] .eu-sm-slab-shape,
+.eu-shell[data-fui] .eu-sm-slab:focus-visible .eu-sm-slab-shape {
+  stroke: var(--fx-white);
+  stroke-width: 2;
+}
+
+.eu-shell[data-fui] .eu-sm-core-shape {
+  fill: var(--fx-ink);
+  stroke: var(--fx-yellow);
+  stroke-width: 1;
+}
+.eu-shell[data-fui] .eu-sm-core-label {
+  fill: var(--fx-yellow);
+  font-family: var(--eva-geist), sans-serif;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+}
+.eu-shell[data-fui] .eu-sm-core[data-selected] .eu-sm-core-shape,
+.eu-shell[data-fui] .eu-sm-core:focus-visible .eu-sm-core-shape { stroke: var(--fx-white); }
+.eu-shell[data-fui] .eu-sm-core[data-status="fail"] .eu-sm-core-shape { fill: var(--fx-red-fill); stroke: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-core[data-status="fail"] .eu-sm-core-label { fill: var(--fx-white); }
+
+.eu-shell[data-fui] .eu-sm-verdict rect {
+  fill: var(--fx-card);
+  stroke: var(--fx-line-2);
+  stroke-width: 1;
+}
+.eu-shell[data-fui] :is(.eu-sm-verdict text, .eu-sm-verdict-mark) {
+  fill: var(--fx-white);
+  font-family: var(--eva-geist), sans-serif;
+  font-weight: 400;
+}
+.eu-shell[data-fui] .eu-sm-verdict[data-verdict="reject"] rect { fill: var(--fx-red-fill); stroke: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-verdict[data-verdict="reject"] text { fill: var(--fx-white); }
+.eu-shell[data-fui] .eu-sm-verdict[data-verdict="pending"] text { fill: var(--fx-yellow); }
+.eu-shell[data-fui] .eu-sm-verdict-mark[data-verdict="reject"] { fill: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-verdict-mark[data-verdict="pending"] { fill: var(--fx-yellow); }
+
+.eu-shell[data-fui] .eu-sm-file text {
+  fill: var(--fx-grey);
+  font-family: var(--eva-geist-mono), monospace;
+  letter-spacing: 0.02em;
+}
+.eu-shell[data-fui] .eu-sm-file text[data-strong] {
+  fill: var(--fx-white);
+  font-family: var(--eva-geist), sans-serif;
+  font-weight: 500;
+}
+.eu-shell[data-fui] .eu-sm-title-jp {
+  fill: var(--fx-white);
+  font-family: var(--eva-geist), sans-serif;
+  font-weight: 300;
+  letter-spacing: 0.06em;
+}
+.eu-shell[data-fui] .eu-sm-result rect {
+  fill: var(--fx-ink);
+  stroke: var(--fx-line-2);
+  stroke-width: 1;
+}
+.eu-shell[data-fui] .eu-sm-result text {
+  fill: var(--fx-yellow);
+  font-family: var(--eva-geist), sans-serif;
+  font-weight: 500;
+}
+.eu-shell[data-fui] .eu-sm-result[data-tone="fail"] rect { fill: var(--fx-red-fill); stroke: var(--fx-red); }
+.eu-shell[data-fui] .eu-sm-result[data-tone="fail"] text { fill: var(--fx-white); }
+.eu-shell[data-fui] .eu-sm-result[data-tone="warn"] rect { stroke: var(--fx-yellow-mid); }
+.eu-shell[data-fui] .eu-sm-result[data-tone="warn"] text { fill: var(--fx-yellow); }
+
+.eu-shell[data-fui] .eu-dash-sysmap {
+  padding: 12px 32px 24px;
+}
+.eu-shell[data-fui] .eu-sysmap-demo-meta {
+  font: 500 11px/1 var(--eva-geist-mono), monospace;
+  letter-spacing: 0.04em;
+  color: var(--fx-grey);
+}
+.eu-shell[data-fui] .eu-sysmap-demo-meta strong { color: var(--fx-white); }
+.eu-shell[data-fui] .eu-sysmap-demo-meta[data-hot] strong { color: var(--fx-red); }
+
+/* ============================================================================
+   3 · MONO
+   ============================================================================ */
+/* greys only: a failed slab reads by its light fill and the snapped bars */
+.eu-shell[data-theme="mono"] .eu-sm-slab[data-status="fail"] .eu-sm-slab-shape { fill: #cfcfcf; stroke: #ffffff; }
+.eu-shell[data-theme="mono"] .eu-sm-slab[data-status="fail"] :is(.eu-sm-slab-label, .eu-sm-slab-value) { fill: #0a0a0a; }
+.eu-shell[data-theme="mono"] .eu-sm-breach rect { fill: #0a0a0a; opacity: 0.55; }
+.eu-shell[data-theme="mono"] .eu-sm-bar[data-state="severed"] polygon { fill: #cfcfcf; stroke: #ffffff; }
+.eu-shell[data-theme="mono"] .eu-sm-verdict[data-verdict="reject"] rect,
+.eu-shell[data-theme="mono"] .eu-sm-result[data-tone="fail"] rect { fill: #cfcfcf; stroke: #ffffff; }
+.eu-shell[data-theme="mono"] :is(.eu-sm-verdict[data-verdict="reject"] text, .eu-sm-result[data-tone="fail"] text) { fill: #0a0a0a; }

@@ -79,5 +79,5 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      # vue-tsc -b (strict type-check) then vite build.
+      # tsc -b (strict type-check) then vite build.
       - run: npm run build
