@@ -1,4 +1,6 @@
+import { useEffect } from 'react'
 import type { StreamEvent } from '../types'
+import { useProjectsStore } from '../stores/projects'
 
 /**
  * Open a stream to a run and invoke `onEvent` per message. Reconnects on drop
@@ -56,4 +58,13 @@ export function connectStream(
     if (retry) clearTimeout(retry)
     ws?.close()
   }
+}
+
+/** Keep a stream open for the active run and feed it into the store. */
+export function useRunStream(activeId: string | null, streamKey: number): void {
+  useEffect(() => {
+    if (!activeId) return
+    const { applyEvent, resetRunView } = useProjectsStore.getState()
+    return connectStream(activeId, applyEvent, resetRunView)
+  }, [activeId, streamKey])
 }

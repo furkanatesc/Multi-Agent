@@ -8,6 +8,14 @@ This file is updated at every **sprint & PR closure**.
 
 ## [Unreleased]
 
+#### Changed (Sprint 9 — PR-B — dashboard migrated to React 19 + EVA-UI)
+
+- `frontend/` moved from Vue 3 + Pinia + Tailwind 3 to React 19 + Zustand + the EVA-UI kit (shadcn registry `@eva`, theme `modern`), installed under `frontend/src/components/evangelion/` with `components.json` and an `@/` path alias. Behaviour is unchanged: same REST calls, same run-stream events, both HITL gates (approve/reject), keyless demo mode. No backend change.
+- Build is now `tsc -b && vite build` (Vite 8 + `@vitejs/plugin-react`); Vue toolchain and Tailwind/PostCSS removed. CI comment updated.
+- `stores/projects.ts` is a Zustand store; `composables/useWebSocket.ts` became `hooks/useRunStream.ts` (same reconnect/replay logic, now driven by a `useRunStream` hook).
+- Agent graph uses EVA Logic Flow plus per-node Status Plates; HITL uses the EVA alert, Alert Dialog confirm and Alert Flash on a new gate; metrics use Stat Tile and Meter (d3 kept only for the cost sparkline).
+- The kit's `next/font` module was replaced by a Google Fonts link plus CSS variables (`fonts.css`); the WebGPU post-processing (`eva-post`) is intentionally not installed.
+
 #### Added (Sprint 9 — PR-A — TargetProfile core)
 
 - `src/profiles/` package with 4 profiles (mobile / web / desktop / cli) plus a registry.
