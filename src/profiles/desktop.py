@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from src.profiles.toolchains import JS_TOOLCHAIN
 from src.profiles.types import (
     DemoFixture,
     Layout,
     PlatformSpec,
     TargetProfile,
 )
-from src.profiles.web import JS_TOOLCHAIN
 
 _ELECTRON_LAYOUT = Layout(
     description="Electron layout with main, preload and renderer processes.",

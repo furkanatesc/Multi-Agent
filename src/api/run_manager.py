@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal, Optional
 
+from src.profiles.types import ProfileId
+
 RunMode = Literal["real", "demo"]
 
 
@@ -21,7 +23,7 @@ class RunRecord:
     """Mutable state + event log for a single pipeline run."""
 
     def __init__(
-        self, project_id: str, mode: RunMode, prompt: str, profile: str = "mobile"
+        self, project_id: str, mode: RunMode, prompt: str, profile: ProfileId = "mobile"
     ) -> None:
         self.project_id = project_id
         self.mode: RunMode = mode
@@ -55,7 +57,7 @@ class RunManager:
         self._runs: dict[str, RunRecord] = {}
 
     def create(
-        self, project_id: str, mode: RunMode, prompt: str, profile: str = "mobile"
+        self, project_id: str, mode: RunMode, prompt: str, profile: ProfileId = "mobile"
     ) -> RunRecord:
         record = RunRecord(project_id, mode, prompt, profile)
         self._runs[project_id] = record
