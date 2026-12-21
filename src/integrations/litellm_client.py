@@ -2,7 +2,7 @@ import os
 from typing import Any, Dict, List
 
 import litellm
-from litellm import Router  # type: ignore[attr-defined]
+from litellm import Router  # type: ignore[attr-defined,unused-ignore]
 
 from src.core.config import settings
 from src.core.logging import logger
