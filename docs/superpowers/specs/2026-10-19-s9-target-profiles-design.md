@@ -1,7 +1,7 @@
 # Sprint 9 — TargetProfile (Beyond Mobile) Design Spec
 
 **Date:** 2026-10-19
-**Status:** Draft (builder-checked) — pending user approval, then implementation plan (writing-plans)
+**Status:** Approved by user 2026-10-19; plan approved 2026-12-20 (dashboard amendment included) — implementation next
 **Milestone:** Expansion Milestone A from `docs/05_expansion_vision.md` (greenfield generalization)
 **Depends on:** M3 (`v0.6-beta`) — Sprint 8 dashboard + demo mode merged.
 
@@ -195,7 +195,8 @@ catalog. Same topology, same real HITL gates.
   image/commands; security prompt uses the right catalog; demo graph completes
   through both gates for each profile (parametrized).
 - API: `GET /api/profiles`; start with each profile in demo mode via WS.
-- Frontend: `vue-tsc` + build; manual browser check per profile (PR-B).
+- Frontend: `tsc -b` + build; manual browser check per profile (PR-B).
+  **Amendment 2026-12-20 (user decision):** the dashboard UI kit is **EVA-UI** (https://www.ff.bio/ui/evangelion, MIT, `modern` theme). Because it is React-only, PR-B first migrates the dashboard from Vue 3 + Pinia to React 19 + Vite + Zustand with behavior parity (plan Task B0). Then the profile picker is built with EVA components (plan Task B1). The EVA WebGPU post-processing is out of scope.
 - Real runs (PR-C): manual, documented; not in CI (no keys/Docker in CI).
 
 ## 8. Acceptance criteria
