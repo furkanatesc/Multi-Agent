@@ -1,0 +1,257 @@
+/* EvaAreaChart (components/evangelion/area-chart.tsx). One drawing; themes
+   change only the --ac-* tokens, type and card. Original: the show's amber on
+   black with a glow. Modern: a shadcn chart card in EVA data colours. Mono: greys. */
+
+.eu-ac {
+  --ac-amber: #f08724;
+  --ac-red: #e3241b;
+  --ac-blue: #5a69c4;
+  --ac-mint: #55f0b1;
+  --ac-grey: #8a8f99;
+  --ac-fill: 0.34;
+  --ac-line-w: 1.8px;
+  --ac-glow: drop-shadow(0 0 4px rgba(240, 135, 36, 0.55));
+  --ac-card: #050403;
+  --ac-border: #7a3a12;
+  --ac-grid: rgba(240, 135, 36, 0.18);
+  --ac-tick: #c9742e;
+  --ac-ink: #f6c08a;
+  --ac-muted: #b06a33;
+  --ac-tip: rgba(12, 5, 2, 0.94);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px 14px;
+  background: var(--ac-card);
+  border: 1.5px solid var(--ac-border);
+  color: var(--ac-ink);
+  min-width: 0;
+}
+.eu-ac-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.eu-ac-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font: 700 17px/1.1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.eu-ac-jp {
+  font: 600 13px/1 var(--eva-mincho), serif;
+  color: var(--ac-muted);
+}
+.eu-ac-desc {
+  margin-top: 4px;
+  font: 500 12px/1.35 var(--eva-mono), monospace;
+  color: var(--ac-muted);
+}
+.eu-ac-ranges {
+  display: inline-flex;
+  border: 1px solid var(--ac-border);
+}
+.eu-ac-range {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ac-muted);
+  font: 600 11px/1 var(--eva-mono), monospace;
+  letter-spacing: 0.08em;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.eu-ac-range + .eu-ac-range {
+  border-left: 1px solid var(--ac-border);
+}
+.eu-ac-range[aria-pressed="true"] {
+  background: var(--ac-amber);
+  color: #120802;
+}
+.eu-ac-range:focus-visible {
+  outline: 2px solid var(--ac-amber);
+  outline-offset: 2px;
+}
+.eu-ac-plot {
+  position: relative;
+  width: 100%;
+}
+.eu-ac-plot svg {
+  display: block;
+  overflow: visible;
+  touch-action: none;
+}
+.eu-ac-grid {
+  stroke: var(--ac-grid);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+.eu-ac-tick {
+  fill: var(--ac-tick);
+  font: 500 10.5px/1 var(--eva-mono), monospace;
+  letter-spacing: 0.04em;
+}
+.eu-ac-series[data-tone="amber"], [data-tone="amber"] > i, .eu-ac-cursor circle[data-tone="amber"] { --tone: var(--ac-amber); }
+.eu-ac-series[data-tone="red"], [data-tone="red"] > i, .eu-ac-cursor circle[data-tone="red"] { --tone: var(--ac-red); }
+.eu-ac-series[data-tone="blue"], [data-tone="blue"] > i, .eu-ac-cursor circle[data-tone="blue"] { --tone: var(--ac-blue); }
+.eu-ac-series[data-tone="mint"], [data-tone="mint"] > i, .eu-ac-cursor circle[data-tone="mint"] { --tone: var(--ac-mint); }
+.eu-ac-series[data-tone="grey"], [data-tone="grey"] > i, .eu-ac-cursor circle[data-tone="grey"] { --tone: var(--ac-grey); }
+.eu-ac-area {
+  fill: var(--tone);
+  fill-opacity: var(--ac-fill);
+}
+.eu-ac-line {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: var(--ac-line-w);
+  stroke-linejoin: round;
+  filter: var(--ac-glow);
+}
+.eu-ac-cursor line {
+  stroke: var(--ac-tick);
+  stroke-width: 1;
+}
+.eu-ac-cursor circle {
+  fill: var(--tone);
+  stroke: var(--ac-card);
+  stroke-width: 2;
+}
+.eu-ac-tip {
+  position: absolute;
+  top: 6px;
+  min-width: 150px;
+  padding: 8px 10px;
+  background: var(--ac-tip);
+  border: 1px solid var(--ac-border);
+  pointer-events: none;
+  font: 500 11.5px/1.5 var(--eva-mono), monospace;
+}
+.eu-ac-tip-x {
+  margin-bottom: 4px;
+  color: var(--ac-ink);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.eu-ac-tip-row {
+  display: grid;
+  grid-template-columns: 9px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--ac-muted);
+}
+.eu-ac-tip-row b {
+  color: var(--ac-ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.eu-ac-tip-row i,
+.eu-ac-legend i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  background: var(--tone);
+}
+.eu-ac-legend {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  font: 600 11px/1 var(--eva-mono), monospace;
+  letter-spacing: 0.06em;
+  color: var(--ac-muted);
+}
+.eu-ac-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.eu-ac-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 2px;
+}
+.eu-ac-foot-main {
+  font: 600 13px/1.3 var(--eva-telop), sans-serif;
+  letter-spacing: 0.02em;
+}
+.eu-ac-foot-note {
+  font: 500 11.5px/1.3 var(--eva-mono), monospace;
+  color: var(--ac-muted);
+}
+
+/* the docs gallery: shadcn's chart page rhythm */
+.eu-ac-gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+}
+.eu-ac-gallery > .eu-ac-wide {
+  grid-column: 1 / -1;
+}
+@media (max-width: 760px) {
+  .eu-ac-gallery {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- Modern: a shadcn chart card in EVA data colours ---------- */
+.eu-shell[data-theme="modern"] .eu-ac {
+  --ac-amber: #d5b465;
+  --ac-red: #e0361c;
+  --ac-blue: #5a69c4;
+  --ac-mint: #6fcf97;
+  --ac-grey: #71717b;
+  --ac-fill: 0.4;
+  --ac-line-w: 2px;
+  --ac-glow: none;
+  --ac-card: #18181b;
+  --ac-border: rgba(255, 255, 255, 0.1);
+  --ac-grid: rgba(255, 255, 255, 0.08);
+  --ac-tick: #9f9fa9;
+  --ac-ink: #fafafa;
+  --ac-muted: #9f9fa9;
+  --ac-tip: #09090b;
+  padding: 24px;
+  gap: 14px;
+}
+.eu-shell[data-theme="mono"] .eu-ac {
+  --ac-amber: #f2f2f2;
+  --ac-red: #9c9c9c;
+  --ac-blue: #6a6a6a;
+  --ac-mint: #c4c4c4;
+  --ac-grey: #5f5f5f;
+  --ac-fill: 0.3;
+  --ac-line-w: 2px;
+  --ac-glow: none;
+  --ac-card: #171717;
+  --ac-border: rgba(255, 255, 255, 0.1);
+  --ac-grid: rgba(255, 255, 255, 0.08);
+  --ac-tick: #9c9c9c;
+  --ac-ink: #ffffff;
+  --ac-muted: #9c9c9c;
+  --ac-tip: #0a0a0a;
+  padding: 24px;
+  gap: 14px;
+}
+.eu-shell[data-fui] .eu-ac-grid {
+  stroke-dasharray: none;
+}
+.eu-shell[data-fui] .eu-ac-title {
+  font: 600 18px/1.2 var(--eva-wide), sans-serif;
+  letter-spacing: 0.05em;
+}
+.eu-shell[data-fui] :is(.eu-ac-desc, .eu-ac-foot-note, .eu-ac-foot-main) {
+  font-family: var(--eva-wide), sans-serif;
+  letter-spacing: 0;
+}
+.eu-shell[data-fui] .eu-ac-range[aria-pressed="true"] {
+  background: var(--ac-ink);
+  color: var(--ac-card);
+}

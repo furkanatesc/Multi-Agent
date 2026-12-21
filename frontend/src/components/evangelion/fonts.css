@@ -1,0 +1,14 @@
+/* Vite replacement for next/font: the families are loaded by the Google Fonts
+   <link> in index.html; this file only binds them to the --eva-* variables
+   the kit's stylesheets read. */
+.eva-root {
+  --eva-mincho: "Shippori Mincho B1", serif;
+  --eva-telop: "Barlow Condensed", sans-serif;
+  --eva-display: "League Gothic", sans-serif;
+  --eva-serif: "Newsreader", Georgia, serif;
+  --eva-mono: "Share Tech Mono", monospace;
+  --eva-wide: "Archivo", sans-serif;
+  --eva-type: "Courier Prime", monospace;
+  --eva-geist: "Geist", system-ui, sans-serif;
+  --eva-geist-mono: "Geist Mono", ui-monospace, monospace;
+}

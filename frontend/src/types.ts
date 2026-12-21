@@ -37,8 +37,22 @@ export type StreamEvent =
   | { type: 'hitl_resolved'; gate_type: GateType | null; decision: string }
   | { type: 'completed'; status: string; error?: string }
 
+export interface PlatformOption {
+  id: string
+  label: string
+}
+
+export interface Profile {
+  id: string
+  display_name: string
+  description: string
+  default_platform: string
+  platforms: PlatformOption[]
+}
+
 export interface RunSummary {
   project_id: string
+  profile: string
   mode: string
   prompt: string
   status: string

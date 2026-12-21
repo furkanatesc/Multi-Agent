@@ -1,0 +1,596 @@
+/* EVA-UI · LOGIC FLOW (components/evangelion/flow.tsx)
+   React Flow, restyled after the show's program-logic screen: phosphor mint
+   vectors on black with a soft CRT bloom, a bold typewriter slab, and the red
+   takeover. React Flow's own stylesheet (base.css) sits in @layer xyflow, so
+   every rule here wins without !important.
+
+   1 original · 2 React Flow chrome · 3 FUI (colour + mono, --fx-* only). */
+
+/* ============================================================================
+   1 · ORIGINAL
+   ============================================================================ */
+.eu-flow {
+  --eu-flow-mint: #93eeb1;
+  --eu-flow-mint-ink: #8eeab0;
+  --eu-flow-mint-line: #86e3a8;
+  --eu-flow-mint-glow: rgba(110, 255, 170, 0.6);
+  --eu-flow-red: #e23a2b;
+  --eu-flow-red-ink: #e0473a;
+  --eu-flow-red-line: #c9352a;
+  --eu-flow-red-glow: rgba(255, 60, 40, 0.5);
+  --eu-flow-face: var(--eva-type), "Courier New", Courier, monospace;
+
+  position: relative;
+  width: 100%;
+  background:
+    radial-gradient(ellipse 80% 70% at 45% 45%, rgba(40, 90, 60, 0.07), transparent 70%),
+    #010302;
+  color: var(--eu-flow-mint-ink);
+  font-family: var(--eu-flow-face);
+  overflow: hidden;
+}
+/* CRT: a vignette over the whole tube, never interactive */
+.eu-flow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: radial-gradient(ellipse 75% 75% at 50% 50%, transparent 70%, rgba(0, 0, 0, 0.3));
+}
+
+/* ---- stack ------------------------------------------------------------- */
+.eu-flow-stack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  cursor: grab;
+}
+.react-flow__node.dragging .eu-flow-stack { cursor: grabbing; }
+
+.eu-flow-body {
+  position: relative;
+}
+/* analogue softness: the phosphor never draws a perfectly hard edge */
+.eu-flow .react-flow__viewport { filter: blur(0.35px); }
+.eu-shell[data-fui] .eu-flow .react-flow__viewport { filter: none; }
+.eu-flow-gutter,
+.eu-flow-column {
+  position: absolute;
+  top: -2px;
+  bottom: calc(var(--eu-flow-gap) - 2px);
+  border: 1.5px solid var(--eu-flow-mint-line);
+  box-shadow: 0 0 4px var(--eu-flow-mint-glow), inset 0 0 3px rgba(110, 255, 170, 0.18);
+}
+.eu-flow-gutter {
+  left: 0;
+  width: var(--eu-flow-gutter);
+}
+.eu-flow-column {
+  left: calc(var(--eu-flow-gutter) - 1.5px);
+  width: calc(var(--eu-flow-cellw) + 4.5px);
+}
+.eu-flow-tag {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  height: calc(var(--eu-flow-pitch) - 2px);
+  display: flex;
+  align-items: center;
+  padding-left: 3px;
+  border: 1.25px solid var(--eu-flow-mint-line);
+  border-left-width: 3px;
+  font: 700 9px/1 var(--eu-flow-face);
+  letter-spacing: -0.02em;
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 3px var(--eu-flow-mint-glow);
+  box-shadow: 0 0 3px var(--eu-flow-mint-glow);
+}
+.eu-flow-tag::after {
+  /* the short rule the tags hang from */
+  content: "";
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  bottom: -3px;
+  border-top: 1px solid var(--eu-flow-mint-line);
+}
+
+.eu-flow-rows {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.eu-flow-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  height: var(--eu-flow-pitch);
+}
+.eu-flow-row-gutter {
+  flex: none;
+  width: calc(var(--eu-flow-gutter) + 1.5px);
+}
+.eu-flow-cell {
+  flex: none;
+  width: var(--eu-flow-cellw);
+  height: calc(var(--eu-flow-pitch) - var(--eu-flow-gap));
+  background: var(--eu-flow-mint);
+  box-shadow: 0 0 5px var(--eu-flow-mint-glow);
+}
+.eu-flow-row[data-state="breach"] .eu-flow-cell {
+  background: var(--eu-flow-red);
+  box-shadow: 0 0 6px var(--eu-flow-red-glow);
+}
+.eu-flow-label,
+.eu-flow-label-anchor {
+  position: relative;
+  margin-left: 8px;
+  height: calc(var(--eu-flow-pitch) - var(--eu-flow-gap));
+  display: inline-flex;
+  align-items: center;
+  white-space: pre;
+  font: 700 9.5px/1 var(--eu-flow-face);
+  letter-spacing: -0.03em;
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 3px var(--eu-flow-mint-glow);
+}
+.eu-flow-label-anchor {
+  position: absolute;
+  left: calc(var(--eu-flow-gutter) + var(--eu-flow-cellw) - 6.5px);
+  width: 0;
+}
+.eu-flow-stack[data-size="lg"] .eu-flow-label { font-size: 10px; }
+
+.eu-flow-name {
+  align-self: stretch;
+  padding-left: calc(var(--eu-flow-gutter) * 0.5);
+  margin: 10px 0 0;
+  text-align: center;
+  width: calc(var(--eu-flow-gutter) + var(--eu-flow-cellw) + 40px);
+  font: 700 22px/1 var(--eu-flow-face);
+  letter-spacing: -0.04em;
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 5px var(--eu-flow-mint-glow);
+  white-space: nowrap;
+}
+.eu-flow-stack > .eu-flow-name:first-child {
+  margin: 0 0 8px;
+  padding-left: calc(var(--eu-flow-gutter) + 10px);
+}
+
+.eu-flow-banner {
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+}
+.eu-flow-banner-word {
+  display: flex;
+  flex-direction: column;
+  font: 700 76px/0.98 var(--eu-flow-face);
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 8px var(--eu-flow-mint-glow);
+}
+.eu-flow-banner-sub {
+  display: flex;
+  flex-direction: column;
+  margin-top: 10px;
+  font: 700 11px/1.35 var(--eu-flow-face);
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 3px var(--eu-flow-mint-glow);
+}
+
+/* ---- listing ------------------------------------------------------------ */
+.eu-flow-listing {
+  position: relative;
+  cursor: grab;
+}
+.eu-flow-listing-title {
+  margin: 0 0 10px calc(var(--eu-flow-side) + 18px);
+  font: 700 22px/1 var(--eu-flow-face);
+  letter-spacing: -0.04em;
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 5px var(--eu-flow-mint-glow);
+}
+.eu-flow-listing-main {
+  display: flex;
+  align-items: flex-start;
+}
+.eu-flow-listing-side {
+  position: relative;
+  flex: none;
+  margin-top: 4px;
+}
+.eu-flow-section {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font: 700 8.5px/var(--eu-flow-line) var(--eu-flow-face);
+  letter-spacing: -0.03em;
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 3px var(--eu-flow-mint-glow);
+  white-space: pre;
+}
+.eu-flow-section-label {
+  align-self: stretch;
+  text-align: left;
+  padding-left: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1.25px;
+}
+.eu-flow-section-row { padding-right: 4px; }
+
+.eu-flow-listing-box {
+  position: relative;
+  flex: none;
+  padding: 4px 8px 6px;
+  border: 1.5px solid var(--eu-flow-mint-line);
+  box-shadow: 0 0 5px var(--eu-flow-mint-glow), inset 0 0 4px rgba(110, 255, 170, 0.15);
+  overflow: hidden;
+}
+.eu-flow-line {
+  height: var(--eu-flow-line);
+  font: 700 7.5px/var(--eu-flow-line) var(--eu-flow-face);
+  letter-spacing: -0.04em;
+  white-space: pre;
+  color: var(--eu-flow-mint-ink);
+  text-shadow: 0 0 2px var(--eu-flow-mint-glow);
+  opacity: 0.92;
+}
+.eu-flow-port {
+  position: absolute;
+  left: 0;
+  width: 1px;
+  height: var(--eu-flow-line);
+  margin-top: 4px;
+}
+
+.eu-flow-listing[data-state="breach"] :is(.eu-flow-listing-box, .eu-flow-line) {
+  border-color: var(--eu-flow-red-line);
+  color: var(--eu-flow-red-ink);
+}
+.eu-flow-listing[data-state="breach"] .eu-flow-listing-box {
+  box-shadow: 0 0 6px var(--eu-flow-red-glow), inset 0 0 4px rgba(255, 60, 40, 0.18);
+}
+.eu-flow-listing[data-state="breach"] .eu-flow-line {
+  text-shadow: 0 0 2px var(--eu-flow-red-glow);
+}
+
+/* ---- edges --------------------------------------------------------------- */
+.eu-flow .eu-flow-edge {
+  stroke: var(--eu-flow-mint-line);
+  stroke-width: 1.4;
+  stroke-linecap: square;
+  filter: drop-shadow(0 0 1.5px var(--eu-flow-mint-glow));
+}
+.eu-flow .eu-flow-edge[data-weight="2"] { stroke-width: 2.4; }
+.eu-flow .eu-flow-edge[data-weight="3"] { stroke-width: 3.6; }
+.eu-flow .eu-flow-edge[data-state="breach"] {
+  stroke: var(--eu-flow-red-line);
+  stroke-width: 4;
+  filter: drop-shadow(0 0 2px var(--eu-flow-red-glow));
+}
+.eu-flow .eu-flow-edge[data-state="breach"][data-weight="2"] { stroke-width: 5; }
+.eu-flow .eu-flow-edge[data-state="breach"][data-weight="3"] { stroke-width: 6.5; }
+
+/* ============================================================================
+   2 · REACT FLOW CHROME
+   ============================================================================ */
+.eu-flow .react-flow {
+  --xy-background-color: transparent;
+  --xy-node-background-color: transparent;
+  --xy-node-border: none;
+  --xy-node-boxshadow-hover: none;
+  --xy-node-boxshadow-selected: none;
+  --xy-edge-stroke: var(--eu-flow-mint-line);
+  --xy-handle-background-color: transparent;
+  --xy-handle-border-color: transparent;
+  --xy-selection-background-color: rgba(110, 255, 170, 0.06);
+  --xy-selection-border: 1px dashed var(--eu-flow-mint-line);
+  color-scheme: dark;
+}
+.eu-flow .react-flow__node {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+/* handles: real (edges resolve against them) but never seen or grabbed */
+.eu-flow .eu-flow-handle.react-flow__handle {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+.eu-flow .eu-flow-label > .react-flow__handle-right,
+.eu-flow .eu-flow-label-anchor > .react-flow__handle-right {
+  right: -3px;
+  transform: translate(0, -50%);
+}
+.eu-flow .eu-flow-row > .react-flow__handle-left {
+  left: 0;
+  transform: translate(0, -50%);
+}
+.eu-flow .eu-flow-row > .react-flow__handle {
+  top: calc((var(--eu-flow-pitch) - var(--eu-flow-gap)) / 2);
+}
+.eu-flow .eu-flow-port > .react-flow__handle {
+  top: 50%;
+  left: 0;
+  transform: translate(-1px, -50%);
+}
+.eu-flow .eu-flow-port > .react-flow__handle-right { left: auto; right: 0; }
+
+/* selection: a quiet theme-coloured bracket, no default ring */
+.eu-flow .react-flow__node.selected :is(.eu-flow-column, .eu-flow-listing-box) {
+  outline: 1px dashed var(--eu-flow-mint-line);
+  outline-offset: 4px;
+}
+.eu-flow .react-flow__node:focus-visible { outline: none; }
+.eu-flow .react-flow__node:focus-visible :is(.eu-flow-column, .eu-flow-listing-box) {
+  outline: 1px solid var(--eu-flow-mint-line);
+  outline-offset: 4px;
+}
+.eu-flow .react-flow__edge.selected .eu-flow-edge { stroke-dasharray: 5 3; }
+
+/* controls: the page's small square buttons */
+.eu-flow .eu-flow-controls.react-flow__controls {
+  z-index: 7;
+  margin: 12px;
+  gap: 4px;
+  box-shadow: none;
+}
+.eu-flow .eu-flow-controls .react-flow__controls-button {
+  width: 24px;
+  height: 24px;
+  padding: 5px;
+  border: 1.5px solid var(--eu-flow-mint-line);
+  border-radius: 0;
+  background: #010302;
+  color: var(--eu-flow-mint-ink);
+  box-shadow: 0 0 4px var(--eu-flow-mint-glow);
+}
+.eu-flow .eu-flow-controls .react-flow__controls-button + .react-flow__controls-button { margin-top: 4px; }
+.eu-flow .eu-flow-controls .react-flow__controls-button svg {
+  max-width: 11px;
+  max-height: 11px;
+  fill: currentColor;
+}
+@media (hover: hover) and (pointer: fine) {
+  .eu-flow .eu-flow-controls .react-flow__controls-button:hover {
+    background: var(--eu-flow-mint);
+    color: #010302;
+  }
+}
+.eu-flow .eu-flow-controls .react-flow__controls-button:active { transform: scale(0.94); }
+
+/* attribution: kept, quiet */
+.eu-flow .react-flow__attribution {
+  z-index: 7;
+  padding: 2px 6px;
+  background: transparent;
+  font: 400 9px/1 var(--eva-mono), monospace;
+  opacity: 0.45;
+}
+.eu-flow .react-flow__attribution a { color: var(--eu-flow-mint-ink); }
+
+/* the docs frame around the demo */
+.eu-flow-demo {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.eu-flow-demo .eu-flow { border: 2px solid var(--eu-border-soft); }
+.eu-flow-demo-meta {
+  margin-left: auto;
+  font: 400 11px/1 var(--eva-mono), monospace;
+  letter-spacing: 0.08em;
+  color: var(--eu-muted);
+}
+.eu-flow-demo-meta[data-hot] { color: var(--eu-alert); }
+
+/* ============================================================================
+   3 · FUI (Fleming colour and mono). Same markup, same geometry; only --fx-*.
+   Cells become hairline slots with a faint fill; healthy is grey, breach is
+   red with a yellow tick; edges are hairlines; type is small, wide, tracked.
+   ============================================================================ */
+.eu-shell[data-fui] .eu-flow {
+  --eu-flow-face: var(--eva-wide), "Archivo", sans-serif;
+  background: var(--fx-plate);
+  color: var(--fx-grey);
+}
+.eu-shell[data-fui] .eu-flow::after { display: none; }
+.eu-shell[data-fui] .eu-flow .react-flow {
+  --xy-selection-background-color: transparent;
+  --xy-selection-border: 1px dashed var(--fx-grey-mid);
+}
+.eu-shell[data-fui] .eu-flow :is(.eu-flow-gutter, .eu-flow-column, .eu-flow-listing-box) {
+  border-width: 1px;
+  border-color: var(--fx-line-2);
+  box-shadow: none;
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-tag {
+  border: 0;
+  border-left: 1px solid var(--fx-grey-mid);
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--fx-grey-mid);
+  font: 600 6.5px/1 var(--eu-flow-face);
+  letter-spacing: 0.03em;
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-tag::after { border-top-color: var(--fx-line-2); }
+.eu-shell[data-fui] .eu-flow .eu-flow-cell {
+  background: var(--fx-off);
+  box-shadow: inset 0 0 0 1px var(--fx-grey-dim);
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-row[data-state="breach"] .eu-flow-cell {
+  background: var(--fx-red-fill);
+  box-shadow: inset 0 0 0 1px var(--fx-red), inset 3px 0 0 var(--fx-yellow);
+}
+.eu-shell[data-fui] .eu-flow :is(.eu-flow-label, .eu-flow-section, .eu-flow-line, .eu-flow-banner-sub) {
+  font-family: var(--eu-flow-face);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-shadow: none;
+  color: var(--fx-grey-mid);
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-label { font-size: 6.5px; }
+.eu-shell[data-fui] .eu-flow .eu-flow-section { font-size: 6px; }
+.eu-shell[data-fui] .eu-flow .eu-flow-line { font-size: 5.5px; color: var(--fx-grey-dim); opacity: 1; }
+.eu-shell[data-fui] .eu-flow .eu-flow-row[data-state="breach"] .eu-flow-label { color: var(--fx-yellow); }
+.eu-shell[data-fui] .eu-flow :is(.eu-flow-name, .eu-flow-listing-title, .eu-flow-banner-word) {
+  font-family: var(--eu-flow-face);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  text-shadow: none;
+  color: var(--fx-white);
+}
+.eu-shell[data-fui] .eu-flow :is(.eu-flow-name, .eu-flow-listing-title) { font-size: 10px; }
+.eu-shell[data-fui] .eu-flow .eu-flow-banner-word { font-weight: 300; color: var(--fx-grey-mid); }
+.eu-shell[data-fui] .eu-flow .eu-flow-stack[data-hot="all"] .eu-flow-name { color: var(--fx-red); }
+.eu-shell[data-fui] .eu-flow .eu-flow-listing[data-state="breach"] .eu-flow-listing-box { border-color: var(--fx-frame-mid); box-shadow: none; }
+.eu-shell[data-fui] .eu-flow .eu-flow-listing[data-state="breach"] .eu-flow-line { color: var(--fx-red-fill); text-shadow: none; }
+.eu-shell[data-fui] .eu-flow .eu-flow-listing[data-state="breach"] .eu-flow-listing-title { color: var(--fx-red); }
+
+.eu-shell[data-fui] .eu-flow .eu-flow-edge {
+  stroke: var(--fx-grey-mid);
+  stroke-width: 0.8;
+  filter: none;
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-edge[data-weight="2"] { stroke-width: 1; }
+.eu-shell[data-fui] .eu-flow .eu-flow-edge[data-weight="3"] { stroke-width: 1.3; }
+.eu-shell[data-fui] .eu-flow .eu-flow-edge[data-state="breach"] { stroke: var(--fx-red); stroke-width: 1.2; }
+.eu-shell[data-fui] .eu-flow .eu-flow-edge[data-state="breach"][data-weight="3"] { stroke-width: 1.8; }
+
+.eu-shell[data-fui] .eu-flow .react-flow__node.selected :is(.eu-flow-column, .eu-flow-listing-box),
+.eu-shell[data-fui] .eu-flow .react-flow__node:focus-visible :is(.eu-flow-column, .eu-flow-listing-box) {
+  outline-color: var(--fx-yellow-mid);
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-controls .react-flow__controls-button {
+  border: 1px solid var(--fx-line-2);
+  border-radius: var(--fx-radius);
+  background: var(--fx-card-2);
+  color: var(--fx-grey);
+  box-shadow: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .eu-shell[data-fui] .eu-flow .eu-flow-controls .react-flow__controls-button:hover {
+    background: var(--fx-grey-dim);
+    color: var(--fx-white);
+  }
+}
+.eu-shell[data-fui] .eu-flow .react-flow__attribution a { color: var(--fx-grey-mid); }
+.eu-shell[data-fui] .eu-flow-demo .eu-flow {
+  border: 0;
+  border-radius: var(--fx-radius);
+}
+
+/* ============================================================================
+   4 · INTRUSION MOTION. Linear or stepped, nothing eases; all of it is off
+   under reduced motion. A fallen cell strikes white for a frame; its node's
+   frame flashes once; packets race down the links from each fallen cell; the
+   listing falls line by line under a scan line and rolls new lines in.
+   ============================================================================ */
+.eu-flow {
+  --eu-flow-strike: #ffffff;
+  --eu-flow-scan: 10ms; /* per listing line */
+}
+.eu-shell[data-fui] .eu-flow { --eu-flow-strike: var(--fx-white); }
+
+.eu-flow-row[data-state="breach"] .eu-flow-cell {
+  animation: eu-flow-strike 50ms steps(1, end);
+}
+@keyframes eu-flow-strike {
+  0%, 100% { background: var(--eu-flow-strike); box-shadow: 0 0 10px var(--eu-flow-strike); }
+}
+.eu-flow-stack:not([data-hot="none"]) .eu-flow-column,
+.eu-flow-listing[data-state="breach"] .eu-flow-listing-box {
+  animation: eu-flow-frame-hit 100ms steps(1, end);
+}
+@keyframes eu-flow-frame-hit {
+  0%, 100% { border-color: var(--eu-flow-strike); box-shadow: 0 0 14px var(--eu-flow-strike); }
+}
+
+.eu-flow .eu-flow-packet {
+  stroke: var(--eu-flow-strike);
+  stroke-width: 3;
+  stroke-dasharray: 0.14 1.2;
+  stroke-dashoffset: 0.14;
+  filter: drop-shadow(0 0 3px var(--eu-flow-red-glow));
+  opacity: 0;
+  pointer-events: none;
+  animation: eu-flow-packet var(--eu-flow-travel, 200ms) linear;
+}
+.eu-flow .eu-flow-packet[data-weight="3"] { stroke-width: 5; }
+.eu-flow .eu-flow-packet[data-dir="rev"] { animation-name: eu-flow-packet-rev; }
+@keyframes eu-flow-packet {
+  from { opacity: 1; stroke-dashoffset: 0.14; }
+  to { opacity: 1; stroke-dashoffset: -1; }
+}
+@keyframes eu-flow-packet-rev {
+  from { opacity: 1; stroke-dashoffset: -1; }
+  to { opacity: 1; stroke-dashoffset: 0.14; }
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-packet { stroke-width: 2; filter: none; }
+.eu-shell[data-fui] .eu-flow .eu-flow-packet[data-weight="3"] { stroke-width: 3; }
+
+.eu-flow-lines {
+  position: relative;
+  overflow: hidden;
+}
+.eu-flow-lines::after {
+  content: "";
+  position: absolute;
+  left: -8px;
+  right: -8px;
+  top: 0;
+  height: 2px;
+  background: var(--eu-flow-strike);
+  box-shadow: 0 0 6px var(--eu-flow-strike);
+  opacity: 0;
+  pointer-events: none;
+}
+.eu-flow-listing[data-state="breach"] .eu-flow-lines::after {
+  animation: eu-flow-scan calc(var(--eu-flow-count) * var(--eu-flow-scan)) linear;
+}
+@keyframes eu-flow-scan {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: translateY(calc(var(--eu-flow-count) * var(--eu-flow-line))); }
+}
+.eu-flow-listing[data-state="breach"] .eu-flow-lines-roll {
+  animation: eu-flow-roll calc(var(--eu-flow-count) * var(--eu-flow-scan)) steps(12, end) both;
+}
+@keyframes eu-flow-roll {
+  to { transform: translateY(calc(-12 * var(--eu-flow-line))); }
+}
+.eu-flow-listing[data-state="breach"] .eu-flow-line {
+  animation: eu-flow-line-fall 1ms steps(1, end) calc(var(--l) * var(--eu-flow-scan)) both;
+}
+@keyframes eu-flow-line-fall {
+  from { color: var(--eu-flow-mint-ink); text-shadow: 0 0 2px var(--eu-flow-mint-glow); }
+}
+.eu-shell[data-fui] .eu-flow .eu-flow-listing[data-state="breach"] .eu-flow-line { animation-name: eu-flow-line-fall-fui; }
+@keyframes eu-flow-line-fall-fui {
+  from { color: var(--fx-grey-dim); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eu-flow-row[data-state="breach"] .eu-flow-cell,
+  .eu-flow-stack:not([data-hot="none"]) .eu-flow-column,
+  .eu-flow-listing[data-state="breach"] :is(.eu-flow-listing-box, .eu-flow-lines-roll, .eu-flow-line),
+  .eu-flow-listing[data-state="breach"] .eu-flow-lines::after,
+  .eu-flow .eu-flow-packet {
+    animation: none;
+  }
+}

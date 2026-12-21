@@ -1,0 +1,337 @@
+/* EvaAlertFlash (components/evangelion/alert-flash.tsx).
+   Full-screen alarm card in three looks. Colours come from --af-* only, so a
+   theme recolours it without touching the drawing. Blink and scroll timings
+   arrive as --af-blink and --af-scroll from the component (blink capped at 3/s). */
+
+.eu-af {
+  --af-ground: #000;
+  --af-red: #e3241b;
+  --af-red-deep: #6f0d08;
+  --af-word: #ff7a22;
+  --af-rule: #ff7a22;
+  --af-field: #d9261c;
+  --af-field-alert: #ea451f;
+  --af-ink: #0d0302;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  overflow: hidden;
+  container-type: size;
+  display: grid;
+  background: var(--af-ground);
+  user-select: none;
+  pointer-events: none;
+}
+.eu-af[data-contained] {
+  position: absolute;
+  z-index: 3;
+}
+
+/* ---------- shared pieces ---------- */
+.eu-af-band {
+  position: relative;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+.eu-af-track {
+  display: flex;
+  width: max-content;
+  white-space: nowrap;
+  animation: eu-af-scroll var(--af-scroll) linear infinite;
+}
+.eu-af[data-still] .eu-af-track {
+  animation: none;
+}
+/* centred: one word, still, in the middle of the band */
+.eu-af[data-align="center"] .eu-af-band {
+  justify-content: center;
+}
+.eu-af[data-align="center"] .eu-af-band > .eu-af-blinker {
+  width: 100%;
+}
+.eu-af[data-align="center"] .eu-af-track {
+  width: 100%;
+  justify-content: center;
+}
+.eu-af[data-align="center"] .eu-af-track .eu-af-word {
+  padding-right: 0;
+}
+.eu-af-word {
+  padding-right: 0.28em;
+  font: 800 1px/0.86 var(--eva-telop), "Arial Narrow", sans-serif;
+  letter-spacing: -0.01em;
+  transform: scaleY(1.08);
+}
+.eu-af-blinker {
+  animation: eu-af-blink var(--af-blink) steps(1, end) infinite;
+}
+.eu-af-plates {
+  display: flex;
+  gap: 3.2cqh;
+  white-space: nowrap;
+}
+.eu-af-plate {
+  flex: none;
+  padding: 0.6cqh 1.4cqh 0.8cqh;
+  font: 800 6cqh/1 var(--eva-mincho), serif;
+  letter-spacing: 0.08em;
+}
+
+@keyframes eu-af-scroll {
+  to {
+    transform: translateX(calc(-100% / 6));
+  }
+}
+@keyframes eu-af-blink {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.06;
+  }
+}
+@keyframes eu-af-drift {
+  to {
+    transform: translateX(-25%);
+  }
+}
+
+/* ---------- emergency: black field, red chevron tapes, orange word band ---------- */
+.eu-af[data-variant="emergency"] {
+  grid-template-rows: 1fr 1.1fr 1fr;
+}
+.eu-af[data-variant="emergency"] .eu-af-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.eu-af-chev {
+  position: absolute;
+  inset: 0;
+  background: var(--af-red);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='80'%3E%3Cpath d='M0 80 L80 8 L160 80 L128 80 L80 36 L32 80 Z'/%3E%3C/svg%3E") 0 50% / auto 62% repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='80'%3E%3Cpath d='M0 80 L80 8 L160 80 L128 80 L80 36 L32 80 Z'/%3E%3C/svg%3E") 0 50% / auto 62% repeat-x;
+}
+.eu-af-chev[data-dir="down"] {
+  transform: scaleY(-1);
+}
+.eu-af[data-variant="emergency"] .eu-af-plates {
+  position: relative;
+  animation: eu-af-drift calc(var(--af-scroll) * 4) linear infinite;
+}
+.eu-af[data-variant="emergency"] .eu-af-plate {
+  color: var(--af-red);
+  background: var(--af-ink);
+  border: 0.45cqh solid var(--af-red-deep);
+  box-shadow: inset 0 0 0 0.35cqh var(--af-ink), inset 0 0 0 0.7cqh var(--af-red-deep);
+}
+.eu-af[data-variant="emergency"] .eu-af-band {
+  border-block: 0.7cqh solid var(--af-rule);
+  background: var(--af-ground);
+}
+.eu-af[data-variant="emergency"] .eu-af-word {
+  font-size: 30cqh;
+  color: var(--af-word);
+}
+
+/* ---------- danger: red field, black band, red word, corner tags ---------- */
+.eu-af[data-variant="danger"] {
+  grid-template-rows: 1fr auto 1fr;
+  background: var(--af-field);
+}
+.eu-af[data-variant="danger"] .eu-af-plates-solo {
+  align-self: center;
+  justify-content: center;
+}
+.eu-af[data-variant="danger"] .eu-af-plates-solo:first-of-type {
+  align-self: end;
+  padding-bottom: 4cqh;
+}
+.eu-af[data-variant="danger"] .eu-af-plates-solo:last-of-type {
+  align-self: start;
+  padding-top: 4cqh;
+}
+.eu-af[data-variant="danger"] .eu-af-plate {
+  color: var(--af-ink);
+  border: 0.6cqh solid var(--af-ink);
+  font-size: 8cqh;
+}
+.eu-af[data-variant="danger"] .eu-af-band {
+  height: 30cqh;
+  background: var(--af-ink);
+}
+.eu-af[data-variant="danger"] .eu-af-word {
+  font-size: 27cqh;
+  color: var(--af-field);
+  padding-right: 0.5em;
+}
+.eu-af-tag {
+  position: absolute;
+  padding: 0.5cqh 1.2cqh 0.3cqh;
+  border: 0.5cqh solid var(--af-ink);
+  color: var(--af-ink);
+  font: 800 4.4cqh/1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.02em;
+}
+.eu-af-tag[data-corner="tl"] {
+  top: 4cqh;
+  left: 3cqw;
+}
+.eu-af-tag[data-corner="br"] {
+  right: 3cqw;
+  bottom: 4cqh;
+}
+
+/* ---------- alert: orange-red field, black arrow tapes, fading word ---------- */
+.eu-af[data-variant="alert"] {
+  /* cq units here would read the parent's container, so rows use % */
+  grid-template-rows: 5% 19% 1fr 19% 5%;
+  background: var(--af-field-alert);
+}
+.eu-af-tape {
+  position: relative;
+  grid-row: 2;
+  overflow: hidden;
+  border-block: 0.6cqh solid var(--af-ink);
+}
+.eu-af-tape:last-child {
+  grid-row: 4;
+}
+.eu-af-tape::before,
+.eu-af-tape::after {
+  content: "";
+  position: absolute;
+  top: 8%;
+  bottom: 8%;
+  width: 45%;
+  background: var(--af-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Cpath d='M4 2 L24 2 L52 30 L24 58 L4 58 L32 30 Z'/%3E%3C/svg%3E") 0 0 / auto 100% repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Cpath d='M4 2 L24 2 L52 30 L24 58 L4 58 L32 30 Z'/%3E%3C/svg%3E") 0 0 / auto 100% repeat-x;
+  animation: eu-af-tape var(--af-scroll) linear infinite;
+}
+.eu-af-tape::before {
+  left: 0;
+}
+.eu-af-tape::after {
+  right: 0;
+  transform: scaleX(-1);
+}
+@keyframes eu-af-tape {
+  to {
+    -webkit-mask-position: 13.2cqh 0;
+    mask-position: 13.2cqh 0;
+  }
+}
+.eu-af-diamond {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 9cqh;
+  height: 9cqh;
+  background: var(--af-ink);
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: 0 0 0 1.4cqh var(--af-field-alert), 0 0 0 2.2cqh var(--af-ink);
+}
+.eu-af[data-variant="alert"] .eu-af-band {
+  grid-row: 3;
+  margin-block: 3cqh;
+  justify-content: center;
+}
+.eu-af-fader {
+  animation: eu-af-fade calc(var(--af-blink) * 2) ease-in-out infinite;
+}
+.eu-af[data-variant="alert"] .eu-af-word {
+  font-size: 28cqh;
+  color: var(--af-ink);
+}
+.eu-af-caution {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.4cqh;
+  animation: eu-af-fade calc(var(--af-blink) * 2) ease-in-out infinite reverse;
+}
+.eu-af-caution-bar {
+  width: 92%;
+  height: 5cqh;
+  background: var(--af-ink);
+  clip-path: polygon(2% 0, 98% 0, 100% 100%, 0 100%);
+}
+.eu-af-caution-tag {
+  font: 700 3.2cqh/1 var(--eva-telop), sans-serif;
+  letter-spacing: 0.3em;
+  color: var(--af-ink);
+}
+@keyframes eu-af-fade {
+  0%,
+  42% {
+    opacity: 1;
+  }
+  55%,
+  88% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eu-af *,
+  .eu-af *::before,
+  .eu-af *::after {
+    animation: none !important;
+  }
+  .eu-af-caution {
+    opacity: 0;
+  }
+}
+
+/* ---------- themes: colour only ---------- */
+.eu-shell[data-theme="modern"] .eu-af {
+  --af-ground: #09090b;
+  --af-red: #e0361c;
+  --af-red-deep: #7a2213;
+  --af-word: #d5b465;
+  --af-rule: #d5b465;
+  --af-field: #e0361c;
+  --af-field-alert: #d5b465;
+  --af-ink: #09090b;
+}
+.eu-shell[data-theme="mono"] .eu-af {
+  --af-ground: #0a0a0a;
+  --af-red: #d4d4d4;
+  --af-red-deep: #525252;
+  --af-word: #fafafa;
+  --af-rule: #a3a3a3;
+  --af-field: #e5e5e5;
+  --af-field-alert: #d4d4d4;
+  --af-ink: #0a0a0a;
+}
+.eu-shell[data-fui] .eu-af-word,
+.eu-shell[data-fui] .eu-af-tag,
+.eu-shell[data-fui] .eu-af-caution-tag {
+  font-family: var(--eva-wide), sans-serif;
+}
+
+/* docs preview box */
+.eu-af-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+}
+
+/* Modern and Mono: the alert variant is lit ink on a dark field, like the
+   other two, so its marks carry the post layer's glow instead of sitting flat
+   on a bright page */
+.eu-shell[data-fui] .eu-af[data-variant="alert"] {
+  --af-field-alert: var(--af-ground);
+  --af-ink: var(--af-word);
+}
