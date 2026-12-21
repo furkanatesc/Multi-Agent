@@ -65,6 +65,13 @@ export function useRunStream(activeId: string | null, streamKey: number): void {
   useEffect(() => {
     if (!activeId) return
     const { applyEvent, resetRunView } = useProjectsStore.getState()
-    return connectStream(activeId, applyEvent, resetRunView)
+    // select() bumps streamKey synchronously, before this cleanup runs: drop
+    // any frame that still arrives from a superseded stream.
+    const current = (): boolean => useProjectsStore.getState().streamKey === streamKey
+    return connectStream(
+      activeId,
+      (ev) => { if (current()) applyEvent(ev) },
+      () => { if (current()) resetRunView() },
+    )
   }, [activeId, streamKey])
 }

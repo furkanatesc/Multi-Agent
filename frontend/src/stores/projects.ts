@@ -19,7 +19,7 @@ interface ProjectsState {
   hitl: HitlPayload | null
   metrics: Metrics
   costHistory: number[]
-  /** Bumped on every new `hitl_request`, so the UI can flash once per gate. */
+  /** Ordinal of the latest `hitl_request` in this view; reset with the view, so a replay reproduces the same ordinals. */
   gateSeq: number
   /** Bumped on every select(), so re-selecting the same run reopens (and replays) its stream. */
   streamKey: number
@@ -72,6 +72,7 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => ({
       hitl: null,
       metrics: emptyMetrics(),
       costHistory: [],
+      gateSeq: 0,
     })
   },
   /** Select a run; `useRunStream` (re)connects the stream whenever `streamKey` changes. */

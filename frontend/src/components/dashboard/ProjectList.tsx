@@ -23,10 +23,13 @@ export default function ProjectList() {
       ) : (
         <div className="eu-table-wrap">
           <table className="eu-table">
+            <thead>
+              <tr><th>Run</th><th>Status</th></tr>
+            </thead>
             <tbody>
               {runs.map((r) => (
                 <tr key={r.project_id}>
-                  <td colSpan={2} style={{ padding: 0 }}>
+                  <td>
                     <button
                       type="button"
                       className="dash-run"
@@ -34,8 +37,10 @@ export default function ProjectList() {
                       onClick={() => select(r.project_id)}
                     >
                       <span className="dash-run-text">{r.prompt || r.project_id}</span>
-                      <EvaStatusPlate tone={statusTone(r.status)} label={r.status} live={false} />
                     </button>
+                  </td>
+                  <td>
+                    <EvaStatusPlate tone={statusTone(r.status)} label={r.status} live={false} />
                   </td>
                 </tr>
               ))}

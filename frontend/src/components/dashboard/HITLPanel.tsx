@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Input } from '@ui-sdk/react/input'
 import {
@@ -16,6 +16,11 @@ export default function HITLPanel() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'approve' | 'reject' | null>(null)
+
+  // A different gate (or none) must never inherit an open confirm dialog.
+  useEffect(() => {
+    setConfirm(null)
+  }, [hitl])
 
   async function decide(kind: 'approve' | 'reject') {
     setBusy(true)

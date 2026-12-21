@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { EvaFlow, type EvaFlowGraph } from '@/components/evangelion/flow'
 import { EvaStatusPlate } from '@/components/evangelion/sync/status-plate'
 import { NODE_ORDER, useProjectsStore } from '@/stores/projects'
-import type { NodeName } from '@/types'
+import type { NodeName, NodeStatus } from '@/types'
 import { nodeTone } from './status'
 
 // Two-row constellation (same shape as the old SVG graph), pipeline order.
@@ -15,19 +15,23 @@ const POS: Record<NodeName, [number, number]> = {
 
 const label = (n: NodeName): string => n.replace(/_/g, ' ')
 
-const GRAPH: EvaFlowGraph = {
+const STATE_LABEL: Record<NodeStatus, string> = { idle: '', running: 'RUN', complete: 'DONE' }
+
+function buildGraph(nodes: Record<NodeName, NodeStatus>): EvaFlowGraph {
+  return {
   nodes: NODE_ORDER.map((n) => ({
     id: n,
     type: 'stack' as const,
     position: { x: POS[n][0], y: POS[n][1] },
     name: label(n),
     namePosition: 'bottom' as const,
-    cells: [{ id: `${n}_c`, label: '' }],
+    cells: [{ id: `${n}_c`, label: STATE_LABEL[nodes[n]] }],
   })),
   links: NODE_ORDER.slice(0, -1).map((a, i) => {
     const b = NODE_ORDER[i + 1]
     return { id: `${a}-${b}`, from: `${a}.${a}_c`, to: `${b}.${b}_c`, weight: 2 as const }
   }),
+  }
 }
 
 export default function AgentGraph() {
@@ -35,7 +39,9 @@ export default function AgentGraph() {
   const runStatus = useProjectsStore((s) => s.runStatus)
 
   // EvaFlow only knows ok/breach per cell: a node is lit ("breached") while it
-  // is running (waiting on a gate); finished nodes are shown in the plates below.
+  // is running (waiting on a gate); each cell's label shows RUN / DONE, and the
+  // plates below carry the full status.
+  const graph = useMemo(() => buildGraph(nodes), [nodes])
   const breached = useMemo(
     () => NODE_ORDER.filter((n) => nodes[n] === 'running').map((n) => `${n}_c`),
     [nodes],
@@ -48,7 +54,7 @@ export default function AgentGraph() {
         {runStatus && <span style={{ color: 'var(--eu-muted)', fontSize: 12 }}>status: {runStatus}</span>}
       </div>
       <div role="img" aria-label="Pipeline agent graph">
-        <EvaFlow graph={GRAPH} breached={breached} interactive={false} controls={false} height={300} />
+        <EvaFlow graph={graph} breached={breached} edgeBreach="either" interactive={false} controls={false} height={300} />
       </div>
       <div className="dash-nodes">
         {NODE_ORDER.map((n) => (
