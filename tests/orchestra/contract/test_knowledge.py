@@ -1,0 +1,67 @@
+"""KnowledgeRepository contract."""
+
+from __future__ import annotations
+
+import pytest
+
+from src.orchestra.core import ports
+from src.orchestra.core.types import Contract, ContractStatus, DecisionRecord
+from tests.orchestra import T0
+from tests.orchestra.contract.conftest import Adapters
+
+
+def _contract(id: str = "c1", name: str = "api", **kw: object) -> Contract:  # noqa: A002
+    fields: dict[str, object] = {
+        "id": id,
+        "name": name,
+        "parties": ("a", "b"),
+        "text": "t",
+        "version": 1,
+        "status": ContractStatus.PROPOSED,
+        "endorsed_by": frozenset[str](),
+        "source_request_ids": (),
+        "created_at": T0,
+    }
+    fields.update(kw)
+    return Contract(**fields)  # type: ignore[arg-type]
+
+
+def test_satisfies_port(adapters: Adapters) -> None:
+    assert isinstance(adapters.knowledge, ports.KnowledgeRepository)
+
+
+def test_knowledge_contracts_and_decisions(adapters: Adapters) -> None:
+    k = adapters.knowledge
+    k.add_contract(_contract())
+    k.add_contract(_contract("c2", "other"))
+    assert k.get_contract("c1") == _contract()
+    assert k.get_contract("zz") is None
+    assert [c.id for c in k.contracts("api")] == ["c1"]
+    assert len(k.contracts()) == 2
+    agreed = _contract(status=ContractStatus.AGREED)
+    k.update_contract(agreed)
+    assert k.get_contract("c1") == agreed
+    with pytest.raises(KeyError):
+        k.update_contract(_contract("missing"))
+    d1 = DecisionRecord("d1", "scope-a", "x", "src", T0)
+    d2 = DecisionRecord("d2", "scope-b", "y", "src", T0)
+    k.add_decision(d1)
+    k.add_decision(d2)
+    assert k.decisions("scope-a") == [d1]
+    assert k.decisions() == [d1, d2]
+
+
+def test_contract_roundtrips_collections_and_turkish_text(adapters: Adapters) -> None:
+    k = adapters.knowledge
+    c = _contract(
+        text="Randevu API sözleşmesi: ğüşıöçĞÜŞİÖÇ",
+        parties=("lab", "kayıt"),
+        endorsed_by=frozenset({"lab", "kayıt"}),
+        source_request_ids=("req-2", "req-1"),
+        version=3,
+    )
+    k.add_contract(c)
+    assert k.get_contract("c1") == c
+    d = DecisionRecord("d1", "şube", "Karar: ğüş", "req-1", T0)
+    k.add_decision(d)
+    assert k.decisions("şube") == [d]
