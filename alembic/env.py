@@ -24,6 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.core.config import settings  # noqa: E402
 from src.db.models import Base  # noqa: E402
 from src.db.session import to_sqlalchemy_url  # noqa: E402
+from src.orchestra.adapters.postgres import models as _orchestra_models  # noqa: E402,F401
 
 config = context.config
 
