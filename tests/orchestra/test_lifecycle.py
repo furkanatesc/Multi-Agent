@@ -2,12 +2,13 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.orchestra.core.lifecycle import TERMINAL, transition
+from src.orchestra.core.lifecycle import ALLOWED, TERMINAL, transition
 from src.orchestra.core.types import (
     InvalidTransition,
     Policy,
     RequestStatus,
     Service,
+    TraceEvent,
     Usage,
 )
 from tests.orchestra import T0, make_request
@@ -59,3 +60,44 @@ def test_usage_add_and_total_tokens() -> None:
 
 def test_service_defaults_to_approved_policy() -> None:
     assert Service("x", "n", "/p").policy is Policy.APPROVED
+
+
+_S = RequestStatus
+EXPECTED: dict[RequestStatus, set[RequestStatus]] = {
+    _S.QUEUED: {_S.RUNNING, _S.REJECTED, _S.EXPIRED},
+    _S.PLANNING: {_S.AWAITING_APPROVAL, _S.FAILED, _S.REJECTED},
+    _S.AWAITING_APPROVAL: {_S.QUEUED, _S.PLANNING, _S.REJECTED, _S.EXPIRED},
+    _S.RUNNING: {_S.ANSWERED, _S.DELIVERED, _S.FAILED, _S.AWAITING_APPROVAL},
+    _S.ANSWERED: set(),
+    _S.DELIVERED: set(),
+    _S.REJECTED: set(),
+    _S.FAILED: set(),
+    _S.EXPIRED: set(),
+}
+EDGES = [(a, b) for a in RequestStatus for b in RequestStatus]
+
+
+@pytest.mark.parametrize(("src", "dst"), EDGES)
+def test_every_edge_matches_expected_table(
+    src: RequestStatus, dst: RequestStatus
+) -> None:
+    req = make_request(status=src)
+    if dst in EXPECTED[src]:
+        assert transition(req, dst, NOW).status is dst
+    else:
+        with pytest.raises(InvalidTransition):
+            transition(req, dst, NOW)
+
+
+def test_allowed_is_immutable() -> None:
+    with pytest.raises(TypeError):
+        ALLOWED[RequestStatus.QUEUED] = frozenset()  # type: ignore[index]
+
+
+def test_trace_event_payload_is_immutable_copy() -> None:
+    src: dict[str, object] = {"a": 1}
+    ev = TraceEvent(1, T0, "t", ("x",), src)
+    src["a"] = 2
+    assert ev.payload["a"] == 1
+    with pytest.raises(TypeError):
+        ev.payload["b"] = 3  # type: ignore[index]

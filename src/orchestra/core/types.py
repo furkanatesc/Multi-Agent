@@ -6,6 +6,7 @@ import enum
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import MappingProxyType
 
 ServiceName = str
 NodeName = str
@@ -231,3 +232,7 @@ class TraceEvent:
     payload: Mapping[str, object]
     usage: Usage | None = None
     schema_version: int = 1
+
+    def __post_init__(self) -> None:
+        # Keep frozen semantics: payload is a read-only copy.
+        object.__setattr__(self, "payload", MappingProxyType(dict(self.payload)))
