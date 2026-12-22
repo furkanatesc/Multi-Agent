@@ -1,0 +1,100 @@
+"""Pure request rules behind OrchestrationService (stdlib + core only).
+
+Each helper validates or computes without writing, so the service can run
+every check before it persists anything.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+from src.orchestra.core.policy import (
+    PER_ACTION_CATEGORIES,
+    initial_status,
+    needs_approval,
+)
+from src.orchestra.core.ports import MessageQueue
+from src.orchestra.core.types import (
+    InvalidTransition,
+    OrchestraError,
+    PlanRequired,
+    Policy,
+    Request,
+    RequestId,
+    RequestKind,
+    RequestStatus,
+    ServiceName,
+)
+
+BUDGET_EXCEEDED = "budget_exceeded"
+
+
+def utc_day(now: datetime) -> date:
+    """The billing day: budgets and the ledger both count UTC days."""
+    return now.astimezone(UTC).date()
+
+
+def check_replay(
+    existing: Request,
+    *,
+    from_service: ServiceName,
+    to_service: ServiceName,
+    kind: RequestKind,
+    body: str,
+) -> None:
+    """A reused idempotency key must carry the same request."""
+    same = (existing.from_service, existing.to_service, existing.kind, existing.body)
+    if same != (from_service, to_service, kind, body):
+        raise OrchestraError("idempotency_conflict")
+
+
+def check_hold(req: Request, step_index: int | None) -> None:
+    """Plan decisions and per-action decisions must match the kind of hold."""
+    if step_index is None and req.reason.startswith("action:"):
+        raise InvalidTransition("action_hold_needs_step_index")
+    if step_index is not None and req.reason != f"action:{step_index}":
+        raise InvalidTransition("step_index_mismatch")
+
+
+def approval_target(req: Request, step_index: int | None) -> RequestStatus:
+    """Status an approval moves `req` to; an approved change never runs unplanned."""
+    if step_index is not None:
+        to = RequestStatus.QUEUED
+    elif req.plan is None and req.reason == BUDGET_EXCEEDED:
+        to = initial_status(req.kind, req.policy_snapshot)
+    else:
+        to = RequestStatus.QUEUED
+    if (
+        to is RequestStatus.QUEUED
+        and req.plan is None
+        and needs_approval(req.kind)
+        and req.policy_snapshot is not Policy.AUTOMATIC
+    ):
+        raise PlanRequired(req.id)
+    return to
+
+
+def check_action_step(req: Request, step_index: int) -> None:
+    """Per-action approval needs a planned restart/deploy/send step."""
+    steps = () if req.plan is None else req.plan.steps
+    if not (
+        0 <= step_index < len(steps)
+        and steps[step_index].category in PER_ACTION_CATEGORIES
+    ):
+        raise OrchestraError("invalid_step_index")
+
+
+def ack_claim(queue: MessageQueue, req_id: RequestId, misuse: str) -> None:
+    """Ack a claim that must be held; a missing claim is a misuse."""
+    try:
+        queue.ack(req_id)
+    except KeyError:
+        raise InvalidTransition(misuse) from None
+
+
+def release_claim(queue: MessageQueue, req_id: RequestId) -> None:
+    """Ack a claim if held (completion, failure and cancel are always recordable)."""
+    try:
+        queue.ack(req_id)
+    except KeyError:
+        pass

@@ -166,6 +166,12 @@ catalog. Same topology, same real HITL gates.
   `GET /api/profiles`), then platform select filtered to that profile
   (optional, "let Architect choose" default), then prompt + demo toggle.
 - Run list + header show the profile badge. No other UI changes.
+- **Amendment 2026-12-22 (user):** the landing becomes an overview (summary
+  tiles + recent runs); the form moves into a `+ NEW BUILD` dialog. Each run gets
+  a `03 TRACE` tab (timestamped event timeline, per-node Δt and cost, HITL wait,
+  raw-event inspector). Backend stamps events with `seq`/`ts` and run summaries
+  carry `created_at`/`ended_at`/`total_cost_usd`. Delivered as PR-B2, ahead of
+  PR-C. LangSmith deep links and a frontend test runner are out of scope (deferred).
 
 ## 6. Delivery (PRs)
 
@@ -175,6 +181,7 @@ catalog. Same topology, same real HITL gates.
    regression suite stays green.
 2. **PR-B — Dashboard profile picker (build/type-check gated)** + browser check
    of a demo run for each profile. → **Stage 1 success.**
+2b. **PR-B2 — Overview landing + trace tab** (amendment 2026-12-22, build-gated + browser check).
 3. **PR-C — Real-run validation:** with a valid key, one real run per profile
    through the inner loop; fix prompt/toolchain issues found; record results in
    CHANGELOG. **Pass bar per profile (user, 2026-10-19):** the pipeline runs to
