@@ -210,7 +210,7 @@ The user's interactive Claude Code sessions keep using native `SendMessage`. A C
 
 ## 7. Dashboard (EVA-UI, `modern`)
 
-- **Overview:** the services map (EvaFlow) has nodes for services, grouped by machine. Edges are message volume over the last 24 h and pulse live. Tiles show requests today, awaiting approval, cost today and failed requests.
+- **Overview:** the services map uses EVA-UI **Logic Flow** (https://www.ff.bio/ui/evangelion/components/flow; already vendored as `frontend/src/components/evangelion/flow.tsx`; user decision 2026-12-22). It has nodes for services, grouped by machine. Edges are message volume over the last 24 h and pulse live. Tiles show requests today, awaiting approval, cost today and failed requests.
 - **Conversations / Trace:** threaded requests. Each has a timeline (seq, time, Δt, actor, kind, status, tokens, cost) and a raw-event inspector. Filter by service, pair, kind or status. This replaces the PR-B2 trace tab.
 - **Approvals inbox:**
   - shows pending `change`/`handoff` requests with requester, target, task, reason, the permission profile it will get and memory context;
