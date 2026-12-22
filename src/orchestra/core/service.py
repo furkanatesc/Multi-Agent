@@ -13,6 +13,7 @@ from src.orchestra.core._request_rules import (
     check_hold,
     check_replay,
     release_claim,
+    require_operator,
     utc_day,
 )
 from src.orchestra.core.knowledge import KnowledgeService
@@ -20,6 +21,7 @@ from src.orchestra.core.lifecycle import transition
 from src.orchestra.core.policy import ActionCheck, check_action, initial_status
 from src.orchestra.core.ports import (
     ApprovalChannel,
+    ApprovalStore,
     Clock,
     IdGenerator,
     KnowledgeRepository,
@@ -77,6 +79,7 @@ class OrchestrationService:
         *,
         registry: ServiceRegistry,
         requests: RequestRepository,
+        approval_store: ApprovalStore,
         queue: MessageQueue,
         trace: TraceStore,
         approvals: ApprovalChannel,
@@ -89,6 +92,7 @@ class OrchestrationService:
     ) -> None:
         self._registry = registry
         self._requests = requests
+        self._approval_store = approval_store
         self._queue = queue
         self._trace = trace
         self._approvals = approvals
@@ -100,7 +104,7 @@ class OrchestrationService:
         self._knowledge_service = KnowledgeService(
             registry=registry,
             knowledge=knowledge,
-            requests=requests,
+            approval_store=approval_store,
             trace=trace,
             approvals=approvals,
             clock=clock,
@@ -119,7 +123,7 @@ class OrchestrationService:
         idempotency_key: str,
         parent_id: RequestId | None = None,
     ) -> Request:
-        existing = self._requests.by_idempotency_key(idempotency_key)
+        existing = self._requests.by_idempotency_key(from_service, idempotency_key)
         if existing is not None:
             check_replay(
                 existing,
@@ -219,9 +223,12 @@ class OrchestrationService:
         self,
         req_id: RequestId,
         verdict: Verdict,
+        *,
+        operator: str,
         note: str = "",
         step_index: int | None = None,
     ) -> Request:
+        require_operator(operator)
         if verdict is not Verdict.APPROVE and verdict is not Verdict.REJECT:
             raise OrchestraError("unknown_verdict")
         self.expire_overdue()
@@ -238,8 +245,8 @@ class OrchestrationService:
         node = self._node_of(moved) if moved.status in _ENQUEUED else None
         self._requests.update(moved)
         subject = ApprovalSubject.PLAN if step_index is None else ApprovalSubject.ACTION
-        self._requests.add_approval(
-            Approval(req.id, subject, verdict, note, now, step_index)
+        self._approval_store.add_approval(
+            Approval(req.id, subject, verdict, note, now, operator, step_index)
         )
         if node is not None:
             self._queue.enqueue(moved.id, node)
@@ -278,15 +285,22 @@ class OrchestrationService:
         return moved
 
     def cancel(self, req_id: RequestId, *, operator: str, note: str = "") -> Request:
-        """Operator cancels a request that has not started running."""
+        """Operator cancels a request that has not started running.
+
+        An overdue request is expired instead and returned as EXPIRED.
+        """
+        require_operator(operator)
+        self.expire_overdue()
         req = self._get(req_id)
+        if req.status is _S.EXPIRED:
+            return req
         if req.status not in _CANCELLABLE:
             raise InvalidTransition(f"{req.status} -> cancel")
         now = self._clock.now()
         moved = transition(req, _S.REJECTED, now, reason="cancelled")
         self._requests.update(moved)
-        self._requests.add_approval(
-            Approval(req.id, ApprovalSubject.PLAN, Verdict.REJECT, note, now)
+        self._approval_store.add_approval(
+            Approval(req.id, ApprovalSubject.PLAN, Verdict.REJECT, note, now, operator)
         )
         release_claim(self._queue, req.id)  # unclaimed entries are skipped by claim
         self._emit(
@@ -299,7 +313,7 @@ class OrchestrationService:
     # -- execution ------------------------------------------------------------
 
     def claim(self, node: NodeName) -> Request | None:
-        while (req_id := self._queue.claim(node)) is not None:
+        while (req_id := self._queue.claim(node, self._clock.now())) is not None:
             req = self._requests.get(req_id)
             if req is None or req.status not in _ENQUEUED:
                 self._queue.ack(req_id)  # stale entry (expired, rejected, ...)
@@ -344,6 +358,32 @@ class OrchestrationService:
         release_claim(self._queue, req.id)
         self._emit("request.failed", moved, {"error": error})
         return moved
+
+    def heartbeat(self, req_id: RequestId) -> Request:
+        """Renew the claim lease of a PLANNING or RUNNING request (not traced)."""
+        req = self._get(req_id)
+        if req.status not in (_S.PLANNING, _S.RUNNING):
+            raise InvalidTransition(f"{req.status} -> heartbeat")
+        try:
+            self._queue.extend(req_id, self._clock.now())
+        except KeyError:
+            raise InvalidTransition("heartbeat_without_claim") from None
+        return req
+
+    def reap_stalled(self) -> list[Request]:
+        """Fail PLANNING/RUNNING requests whose claim lease ran out."""
+        failed: list[Request] = []
+        for req_id in self._queue.reap(self._clock.now()):
+            req = self._requests.get(req_id)
+            if req is None or req.status not in (_S.PLANNING, _S.RUNNING):
+                continue
+            moved = transition(
+                req, _S.FAILED, self._clock.now(), reason="lease_expired"
+            )
+            self._requests.update(moved)
+            self._emit("request.failed", moved, {"error": "lease_expired"})
+            failed.append(moved)
+        return failed
 
     def expire_overdue(self) -> list[Request]:
         now = self._clock.now()
@@ -397,9 +437,11 @@ class OrchestrationService:
         return self._knowledge_service.endorse_contract(contract_id, service)
 
     def decide_contract(
-        self, contract_id: str, verdict: Verdict, note: str = ""
+        self, contract_id: str, verdict: Verdict, *, operator: str, note: str = ""
     ) -> Contract:
-        return self._knowledge_service.decide_contract(contract_id, verdict, note)
+        return self._knowledge_service.decide_contract(
+            contract_id, verdict, operator=operator, note=note
+        )
 
     def binding_contracts(self, service: ServiceName) -> list[Contract]:
         return self._knowledge_service.binding_contracts(service)

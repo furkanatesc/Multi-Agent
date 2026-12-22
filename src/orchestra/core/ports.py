@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Protocol, runtime_checkable
@@ -48,31 +47,65 @@ class ServiceRegistry(Protocol):
 @runtime_checkable
 class RequestRepository(Protocol):
     def add(self, req: Request) -> None:
-        """Store a request; ValueError on duplicate id or idempotency key."""
+        """Store a request.
+
+        ValueError on a duplicate id or a duplicate (from_service, idempotency
+        key) pair; the same key from different senders is allowed.
+        """
         ...
 
     def get(self, id: RequestId) -> Request | None: ...  # noqa: A002
-    def by_idempotency_key(self, key: str) -> Request | None: ...
+    def by_idempotency_key(self, from_service: ServiceName, key: str) -> Request | None:
+        """The request this sender submitted with `key`, if any."""
+        ...
+
     def update(self, req: Request) -> None:
-        """Replace a stored request; raises KeyError if missing."""
+        """Replace a stored request.
+
+        Raises KeyError if missing, and ConcurrentUpdate if the stored record
+        changed since `req` was read (adapters with optimistic concurrency).
+        """
         ...
 
     def list(self, status: RequestStatus | None = None) -> list[Request]: ...
     def add_reply(self, reply: Reply) -> None: ...
     def get_reply(self, id: RequestId) -> Reply | None: ...  # noqa: A002
+
+
+@runtime_checkable
+class ApprovalStore(Protocol):
+    """Operator decisions, for requests and contracts alike."""
+
     def add_approval(self, a: Approval) -> None: ...
-    def approvals_for(self, id: str) -> builtins.list[Approval]: ...  # noqa: A002
+    def approvals_for(self, subject_id: str) -> list[Approval]:
+        """Decisions recorded for a request or contract id, oldest first."""
+        ...
 
 
 @runtime_checkable
 class MessageQueue(Protocol):
     def enqueue(self, req_id: RequestId, node: NodeName) -> None: ...
-    def claim(self, node: NodeName) -> RequestId | None:
-        """FIFO per node; a claimed id is not returned again."""
+    def claim(self, node: NodeName, now: datetime) -> RequestId | None:
+        """FIFO per node; a claimed id is not returned again.
+
+        The claim holds a lease until `now + QUEUE_LEASE`.
+        """
         ...
 
     def ack(self, req_id: RequestId) -> None:
         """Release a claimed id; raises KeyError if it is not claimed."""
+        ...
+
+    def extend(self, req_id: RequestId, now: datetime) -> None:
+        """Renew the lease to `now + QUEUE_LEASE`; KeyError if not claimed."""
+        ...
+
+    def reap(self, now: datetime) -> list[RequestId]:
+        """Remove and return claimed ids whose lease ended at or before `now`.
+
+        A reaped id is no longer claimed (ack/extend raise KeyError) and is
+        not claimable again.
+        """
         ...
 
 

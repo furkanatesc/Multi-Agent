@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import builtins
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from src.orchestra.core.types import (
+    QUEUE_LEASE,
     Approval,
     Contract,
     DecisionRecord,
@@ -76,21 +76,20 @@ class InMemoryRequests:
     def __init__(self) -> None:
         self._requests: dict[RequestId, Request] = {}
         self._replies: dict[RequestId, Reply] = {}
-        self._approvals: dict[str, list[Approval]] = defaultdict(list)
 
     def add(self, req: Request) -> None:
         if req.id in self._requests:
             raise ValueError(f"duplicate request id: {req.id}")
-        if self.by_idempotency_key(req.idempotency_key) is not None:
+        if self.by_idempotency_key(req.from_service, req.idempotency_key) is not None:
             raise ValueError(f"duplicate idempotency key: {req.idempotency_key}")
         self._requests[req.id] = req
 
     def get(self, id: RequestId) -> Request | None:  # noqa: A002
         return self._requests.get(id)
 
-    def by_idempotency_key(self, key: str) -> Request | None:
+    def by_idempotency_key(self, from_service: ServiceName, key: str) -> Request | None:
         for req in self._requests.values():
-            if req.idempotency_key == key:
+            if req.from_service == from_service and req.idempotency_key == key:
                 return req
         return None
 
@@ -110,31 +109,50 @@ class InMemoryRequests:
     def get_reply(self, id: RequestId) -> Reply | None:  # noqa: A002
         return self._replies.get(id)
 
+
+class InMemoryApprovals:
+    def __init__(self) -> None:
+        self._approvals: dict[str, list[Approval]] = defaultdict(list)
+
     def add_approval(self, a: Approval) -> None:
         self._approvals[a.request_id].append(a)
 
-    def approvals_for(self, id: str) -> builtins.list[Approval]:  # noqa: A002
-        return list(self._approvals.get(id, []))
+    def approvals_for(self, subject_id: str) -> list[Approval]:
+        return list(self._approvals.get(subject_id, []))
 
 
 class InMemoryQueue:
-    def __init__(self) -> None:
+    """Time comes in through the `now` arguments; the queue has no clock."""
+
+    def __init__(self, lease: timedelta = QUEUE_LEASE) -> None:
+        self._lease = lease
         self._pending: dict[NodeName, deque[RequestId]] = defaultdict(deque)
-        self._claimed: set[RequestId] = set()
+        self._claimed: dict[RequestId, datetime] = {}  # id -> lease end
 
     def enqueue(self, req_id: RequestId, node: NodeName) -> None:
         self._pending[node].append(req_id)
 
-    def claim(self, node: NodeName) -> RequestId | None:
+    def claim(self, node: NodeName, now: datetime) -> RequestId | None:
         queue = self._pending.get(node)
         if not queue:
             return None
         req_id = queue.popleft()
-        self._claimed.add(req_id)
+        self._claimed[req_id] = now + self._lease
         return req_id
 
     def ack(self, req_id: RequestId) -> None:
-        self._claimed.remove(req_id)  # KeyError if not currently claimed
+        del self._claimed[req_id]  # KeyError if not currently claimed
+
+    def extend(self, req_id: RequestId, now: datetime) -> None:
+        if req_id not in self._claimed:
+            raise KeyError(req_id)
+        self._claimed[req_id] = now + self._lease
+
+    def reap(self, now: datetime) -> list[RequestId]:
+        expired = [r for r, end in self._claimed.items() if end <= now]
+        for req_id in expired:
+            del self._claimed[req_id]
+        return expired
 
 
 class InMemoryTrace:
@@ -225,6 +243,7 @@ if TYPE_CHECKING:
     _ids: _p.IdGenerator = SequentialIds()
     _registry: _p.ServiceRegistry = InMemoryRegistry()
     _requests: _p.RequestRepository = InMemoryRequests()
+    _approval_store: _p.ApprovalStore = InMemoryApprovals()
     _queue: _p.MessageQueue = InMemoryQueue()
     _trace: _p.TraceStore = InMemoryTrace()
     _channel: _p.ApprovalChannel = RecordingApprovalChannel()

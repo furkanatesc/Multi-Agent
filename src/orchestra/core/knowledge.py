@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from src.orchestra.core._request_rules import require_operator
 from src.orchestra.core.ports import (
     ApprovalChannel,
+    ApprovalStore,
     Clock,
     IdGenerator,
     KnowledgeRepository,
-    RequestRepository,
     ServiceRegistry,
     TraceStore,
 )
@@ -44,7 +45,7 @@ class KnowledgeService:
         *,
         registry: ServiceRegistry,
         knowledge: KnowledgeRepository,
-        requests: RequestRepository,
+        approval_store: ApprovalStore,
         trace: TraceStore,
         approvals: ApprovalChannel,
         clock: Clock,
@@ -52,7 +53,7 @@ class KnowledgeService:
     ) -> None:
         self._registry = registry
         self._knowledge = knowledge
-        self._requests = requests  # contract approvals share the approval store
+        self._approval_store = approval_store
         self._trace = trace
         self._approvals = approvals
         self._clock = clock
@@ -113,8 +114,9 @@ class KnowledgeService:
         return moved
 
     def decide_contract(
-        self, contract_id: str, verdict: Verdict, note: str = ""
+        self, contract_id: str, verdict: Verdict, *, operator: str, note: str = ""
     ) -> Contract:
+        require_operator(operator)
         contract = self._get(contract_id)
         if contract.status is not _C.PROPOSED:
             raise InvalidTransition(f"{contract.status} -> decide")
@@ -132,13 +134,14 @@ class KnowledgeService:
                     older = replace(old, status=_C.SUPERSEDED)
                     self._knowledge.update_contract(older)
                     self._emit("contract.superseded", older, {"by": contract.id})
-        self._requests.add_approval(
+        self._approval_store.add_approval(
             Approval(
                 contract.id,
                 ApprovalSubject.CONTRACT,
                 verdict,
                 note,
                 self._clock.now(),
+                operator,
             )
         )
         self._emit(

@@ -9,6 +9,7 @@ import pytest
 
 from src.orchestra.adapters.memory import (
     FixedClock,
+    InMemoryApprovals,
     InMemoryKnowledge,
     InMemoryQueue,
     InMemoryRegistry,
@@ -19,6 +20,7 @@ from src.orchestra.adapters.memory import (
     SequentialIds,
 )
 from src.orchestra.core import (
+    QUEUE_LEASE,
     ActionCheck,
     Budget,
     InvalidTransition,
@@ -53,6 +55,7 @@ class Env:
     svc: OrchestrationService
     registry: InMemoryRegistry
     requests: InMemoryRequests
+    approval_store: InMemoryApprovals
     queue: InMemoryQueue
     trace: InMemoryTrace
     approvals: RecordingApprovalChannel
@@ -67,6 +70,7 @@ def _env(budgets: Mapping[ServiceName, Budget] | None = None) -> Env:
     registry.upsert_node(Node("n1", os="linux"))
     registry.upsert_node(Node("n2", os="windows"))
     requests = InMemoryRequests()
+    approvals_store = InMemoryApprovals()
     queue = InMemoryQueue()
     trace = InMemoryTrace()
     approvals = RecordingApprovalChannel()
@@ -75,6 +79,7 @@ def _env(budgets: Mapping[ServiceName, Budget] | None = None) -> Env:
     svc = OrchestrationService(
         registry=registry,
         requests=requests,
+        approval_store=approvals_store,
         queue=queue,
         trace=trace,
         approvals=approvals,
@@ -85,7 +90,9 @@ def _env(budgets: Mapping[ServiceName, Budget] | None = None) -> Env:
         clock=clock,
         ids=SequentialIds(),
     )
-    return Env(svc, registry, requests, queue, trace, approvals, ledger, clock)
+    return Env(
+        svc, registry, requests, approvals_store, queue, trace, approvals, ledger, clock
+    )
 
 
 @pytest.fixture
@@ -120,7 +127,7 @@ def _planned_change(env: Env) -> Request:
 
 def _running_change(env: Env) -> Request:
     req = _planned_change(env)
-    env.svc.decide(req.id, Verdict.APPROVE)
+    env.svc.decide(req.id, Verdict.APPROVE, operator="op")
     running = env.svc.claim("n2")
     assert running is not None and running.status is _S.RUNNING
     return running
@@ -174,9 +181,11 @@ def test_change_to_approved_goes_planning_then_awaiting_with_plan_then_queued(
     assert planned.plan is not None and planned.plan.steps == STEPS
     assert planned.deadline == T0 + timedelta(hours=25)
     assert env.approvals.pending == [planned]
-    approved = env.svc.decide(req.id, Verdict.APPROVE, note="ok")
+    approved = env.svc.decide(req.id, Verdict.APPROVE, note="ok", operator="op")
     assert approved.status is _S.QUEUED
-    assert [a.verdict for a in env.requests.approvals_for(req.id)] == [Verdict.APPROVE]
+    assert [a.verdict for a in env.approval_store.approvals_for(req.id)] == [
+        Verdict.APPROVE
+    ]
     claimed = env.svc.claim("n2")
     assert claimed is not None and claimed.status is _S.RUNNING
     assert len(env.approvals.pending) == 1
@@ -225,10 +234,10 @@ def test_decide_on_expired_raises_and_stays_expired(env: Env) -> None:
     req = _planned_change(env)
     env.clock.advance(timedelta(hours=25))
     with pytest.raises(InvalidTransition):
-        env.svc.decide(req.id, Verdict.APPROVE)
+        env.svc.decide(req.id, Verdict.APPROVE, operator="op")
     stored = env.requests.get(req.id)
     assert stored is not None and stored.status is _S.EXPIRED
-    assert env.requests.approvals_for(req.id) == []
+    assert env.approval_store.approvals_for(req.id) == []
 
 
 def test_expire_overdue_skips_stale_queue_entries(env: Env) -> None:
@@ -243,11 +252,11 @@ def test_expire_overdue_skips_stale_queue_entries(env: Env) -> None:
 
 def test_double_approve_raises(env: Env) -> None:
     req = _planned_change(env)
-    env.svc.decide(req.id, Verdict.APPROVE)
+    env.svc.decide(req.id, Verdict.APPROVE, operator="op")
     events_before = len(env.trace.list())
     with pytest.raises(InvalidTransition):
-        env.svc.decide(req.id, Verdict.APPROVE)
-    assert len(env.requests.approvals_for(req.id)) == 1
+        env.svc.decide(req.id, Verdict.APPROVE, operator="op")
+    assert len(env.approval_store.approvals_for(req.id)) == 1
     assert len(env.trace.list()) == events_before
     stored = env.requests.get(req.id)
     assert stored is not None and stored.status is _S.QUEUED
@@ -258,9 +267,9 @@ def test_double_approve_raises(env: Env) -> None:
 
 def test_approve_rejected_raises(env: Env) -> None:
     req = _planned_change(env)
-    env.svc.decide(req.id, Verdict.REJECT)
+    env.svc.decide(req.id, Verdict.REJECT, operator="op")
     with pytest.raises(InvalidTransition):
-        env.svc.decide(req.id, Verdict.APPROVE)
+        env.svc.decide(req.id, Verdict.APPROVE, operator="op")
     stored = env.requests.get(req.id)
     assert stored is not None and stored.status is _S.REJECTED
 
@@ -298,7 +307,7 @@ def test_request_action_approval_without_plan_raises(env: Env) -> None:
 
 def test_reject_plan(env: Env) -> None:
     req = _planned_change(env)
-    rejected = env.svc.decide(req.id, Verdict.REJECT, note="no")
+    rejected = env.svc.decide(req.id, Verdict.REJECT, note="no", operator="op")
     assert rejected.status is _S.REJECTED
     assert env.svc.claim("n2") is None
 
@@ -312,8 +321,8 @@ def test_per_action_approval_round_trip(env: Env) -> None:
     assert held.deadline == env.clock.now() + timedelta(hours=24)
     assert env.approvals.pending[-1] == held
     with pytest.raises(InvalidTransition):
-        env.svc.decide(running.id, Verdict.APPROVE, step_index=0)
-    approved = env.svc.decide(running.id, Verdict.APPROVE, step_index=1)
+        env.svc.decide(running.id, Verdict.APPROVE, step_index=0, operator="op")
+    approved = env.svc.decide(running.id, Verdict.APPROVE, step_index=1, operator="op")
     assert approved.status is _S.QUEUED
     assert 1 in approved.approved_actions
     again = env.svc.claim("n2")
@@ -361,7 +370,7 @@ def test_budget_over_rejects_ask_and_holds_change() -> None:
     assert change.reason == "budget_exceeded" and change.plan is None
     assert env.approvals.pending == [change]
     assert env.svc.claim("n2") is None
-    released = env.svc.decide(change.id, Verdict.APPROVE)
+    released = env.svc.decide(change.id, Verdict.APPROVE, operator="op")
     assert released.status is _S.PLANNING
     claimed = env.svc.claim("n2")
     assert claimed is not None and claimed.status is _S.PLANNING
@@ -416,7 +425,7 @@ def test_budget_hold_on_automatic_service_approves_to_queued() -> None:
     env.ledger.record("a", Usage(input_tokens=10), T0)
     held = _submit(env, RequestKind.CHANGE, to="a", frm="b")
     assert held.status is _S.AWAITING_APPROVAL and held.reason == "budget_exceeded"
-    released = env.svc.decide(held.id, Verdict.APPROVE)
+    released = env.svc.decide(held.id, Verdict.APPROVE, operator="op")
     assert released.status is _S.QUEUED
     claimed = env.svc.claim("n1")
     assert claimed is not None and claimed.status is _S.RUNNING
@@ -442,9 +451,11 @@ def test_decide_unknown_verdict_fails_closed(env: Env) -> None:
     req = _planned_change(env)
     events_before = len(env.trace.list())
     with pytest.raises(OrchestraError, match="unknown_verdict"):
-        env.svc.decide(req.id, cast(Verdict, "reject"))  # plain str, not the enum
+        env.svc.decide(
+            req.id, cast(Verdict, "reject"), operator="op"
+        )  # plain str, not the enum
     assert env.requests.get(req.id) == req
-    assert env.requests.approvals_for(req.id) == []
+    assert env.approval_store.approvals_for(req.id) == []
     assert len(env.trace.list()) == events_before
 
 
@@ -467,7 +478,7 @@ def test_approve_budget_hold_with_str_policy_snapshot_fails_closed(env: Env) -> 
     )
     env.requests.update(held)
     with pytest.raises(OrchestraError):
-        env.svc.decide(req.id, Verdict.APPROVE)
+        env.svc.decide(req.id, Verdict.APPROVE, operator="op")
     assert env.requests.get(req.id) == held
 
 
@@ -482,7 +493,7 @@ def test_cancel_pending_request(env: Env, stage: str) -> None:
         req = _planned_change(env)
     cancelled = env.svc.cancel(req.id, operator="ops", note="not needed")
     assert cancelled.status is _S.REJECTED and cancelled.reason == "cancelled"
-    [approval] = env.requests.approvals_for(req.id)
+    [approval] = env.approval_store.approvals_for(req.id)
     assert approval.verdict is Verdict.REJECT and approval.note == "not needed"
     last = env.trace.list()[-1]
     assert last.type == "request.cancelled" and last.payload["operator"] == "ops"
@@ -499,7 +510,7 @@ def test_cancel_running_or_terminal_raises(env: Env) -> None:
     env.svc.complete(running.id, "done", Usage(model="m"))
     with pytest.raises(InvalidTransition):
         env.svc.cancel(running.id, operator="ops")
-    assert env.requests.approvals_for(running.id)[-1].verdict is Verdict.APPROVE
+    assert env.approval_store.approvals_for(running.id)[-1].verdict is Verdict.APPROVE
 
 
 def test_authorize_action_traces_allow_and_deny(env: Env) -> None:
@@ -540,8 +551,6 @@ def test_idempotency_conflict_raises(env: Env) -> None:
     assert _submit(env) == first  # identical replay
     with pytest.raises(OrchestraError, match="idempotency_conflict"):
         _submit(env, kind=RequestKind.CHANGE)
-    with pytest.raises(OrchestraError, match="idempotency_conflict"):
-        _submit(env, to="a", frm="b")
     assert len(env.requests.list()) == 1
 
 
@@ -560,3 +569,87 @@ def test_claim_planning_is_traced(env: Env) -> None:
     assert claimed == req
     last = env.trace.list()[-1]
     assert last.type == "request.planning" and last.payload == {"node": "n2"}
+
+
+def test_decide_records_operator(env: Env) -> None:
+    req = _planned_change(env)
+    env.svc.decide(req.id, Verdict.APPROVE, operator="furkan")
+    assert env.approval_store.approvals_for(req.id)[0].operator == "furkan"
+
+
+@pytest.mark.parametrize("operator", ["", "  "])
+def test_decide_requires_operator(env: Env, operator: str) -> None:
+    req = _planned_change(env)
+    with pytest.raises(OrchestraError, match="operator_required"):
+        env.svc.decide(req.id, Verdict.APPROVE, operator=operator)
+    assert env.requests.get(req.id) == req
+    assert env.approval_store.approvals_for(req.id) == []
+
+
+def test_cancel_records_operator(env: Env) -> None:
+    req = _submit(env)
+    env.svc.cancel(req.id, operator="furkan")
+    assert env.approval_store.approvals_for(req.id)[0].operator == "furkan"
+
+
+def test_cancel_requires_operator(env: Env) -> None:
+    req = _submit(env)
+    with pytest.raises(OrchestraError, match="operator_required"):
+        env.svc.cancel(req.id, operator=" ")
+    assert env.requests.get(req.id) == req
+    assert env.approval_store.approvals_for(req.id) == []
+
+
+def test_cancel_overdue_request_expires_instead(env: Env) -> None:
+    req = _planned_change(env)
+    env.clock.advance(timedelta(hours=25))
+    result = env.svc.cancel(req.id, operator="op")
+    assert result.status is _S.EXPIRED
+    assert env.approval_store.approvals_for(req.id) == []
+
+
+def test_idempotency_scoped_per_sender(env: Env) -> None:
+    first = _submit(env, key="same")
+    other = _submit(env, frm="b", to="a", key="same")
+    assert other.id != first.id
+    assert _submit(env, key="same") == first
+    assert len(env.requests.list()) == 2
+
+
+def test_reap_stalled_fails_running_request(env: Env) -> None:
+    running = _running_change(env)
+    env.clock.advance(QUEUE_LEASE)
+    [failed] = env.svc.reap_stalled()
+    assert failed.id == running.id and failed.status is _S.FAILED
+    assert failed.reason == "lease_expired"
+    last = env.trace.list(running.id)[-1]
+    assert last.type == "request.failed" and last.payload == {"error": "lease_expired"}
+
+
+def test_heartbeat_keeps_running_request_alive(env: Env) -> None:
+    running = _running_change(env)
+    env.clock.advance(timedelta(minutes=9))
+    before = len(env.trace.list())
+    assert env.svc.heartbeat(running.id) == running
+    assert len(env.trace.list()) == before  # silent
+    env.clock.advance(timedelta(minutes=9))
+    assert env.svc.reap_stalled() == []
+    env.clock.advance(timedelta(minutes=1))
+    assert [r.id for r in env.svc.reap_stalled()] == [running.id]
+
+
+def test_heartbeat_without_claim_raises(env: Env) -> None:
+    running = _running_change(env)
+    env.queue.ack(running.id)
+    with pytest.raises(InvalidTransition, match="heartbeat_without_claim"):
+        env.svc.heartbeat(running.id)
+    queued = _submit(env, key="k2")
+    with pytest.raises(InvalidTransition):
+        env.svc.heartbeat(queued.id)
+
+
+def test_reap_ignores_requests_already_terminal(env: Env) -> None:
+    running = _running_change(env)
+    env.svc.complete(running.id, "done", Usage(model="m"))
+    env.clock.advance(QUEUE_LEASE)
+    assert env.svc.reap_stalled() == []

@@ -48,6 +48,12 @@ def check_replay(
         raise OrchestraError("idempotency_conflict")
 
 
+def require_operator(operator: str) -> None:
+    """Every approval names a human operator; blank names are refused."""
+    if not operator.strip():
+        raise OrchestraError("operator_required")
+
+
 def check_hold(req: Request, step_index: int | None) -> None:
     """Plan decisions and per-action decisions must match the kind of hold."""
     if step_index is None and req.reason.startswith("action:"):

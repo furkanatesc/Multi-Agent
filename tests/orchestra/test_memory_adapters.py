@@ -6,6 +6,7 @@ import pytest
 
 from src.orchestra.adapters.memory import (
     FixedClock,
+    InMemoryApprovals,
     InMemoryKnowledge,
     InMemoryQueue,
     InMemoryRegistry,
@@ -37,10 +38,10 @@ def test_queue_fifo_per_node_and_claim_once() -> None:
     q.enqueue("r1", "n1")
     q.enqueue("r2", "n1")
     q.enqueue("r3", "n2")
-    assert q.claim("n1") == "r1"
-    assert q.claim("n1") == "r2"
-    assert q.claim("n1") is None
-    assert q.claim("n2") == "r3"
+    assert q.claim("n1", T0) == "r1"
+    assert q.claim("n1", T0) == "r2"
+    assert q.claim("n1", T0) is None
+    assert q.claim("n2", T0) == "r3"
 
 
 def test_trace_seq_monotonic_from_zero_and_filter_by_subject() -> None:
@@ -59,8 +60,9 @@ def test_requests_by_idempotency_key_and_update_missing_raises() -> None:
     req = make_request()
     repo.add(req)
     assert repo.get("req-1") == req
-    assert repo.by_idempotency_key("key-1") == req
-    assert repo.by_idempotency_key("nope") is None
+    assert repo.by_idempotency_key("svc-a", "key-1") == req
+    assert repo.by_idempotency_key("svc-a", "nope") is None
+    assert repo.by_idempotency_key("svc-z", "key-1") is None  # scoped per sender
     done = make_request(status=RequestStatus.FAILED)
     repo.update(done)
     assert repo.list(RequestStatus.FAILED) == [done]
@@ -111,6 +113,7 @@ def test_adapters_satisfy_protocols() -> None:
         (SequentialIds(), ports.IdGenerator),
         (InMemoryRegistry(), ports.ServiceRegistry),
         (InMemoryRequests(), ports.RequestRepository),
+        (InMemoryApprovals(), ports.ApprovalStore),
         (InMemoryQueue(), ports.MessageQueue),
         (InMemoryTrace(), ports.TraceStore),
         (RecordingApprovalChannel(), ports.ApprovalChannel),
@@ -125,7 +128,7 @@ def test_queue_ack_claimed_then_unclaimed_raises() -> None:
     q = InMemoryQueue()
     q.enqueue("r1", "n1")
     q.enqueue("r2", "n1")
-    assert q.claim("n1") == "r1"
+    assert q.claim("n1", T0) == "r1"
     q.ack("r1")
     with pytest.raises(KeyError):
         q.ack("r1")
@@ -142,16 +145,24 @@ def test_requests_reject_duplicate_id_and_key() -> None:
         repo.add(make_request(id="req-2"))
 
 
+def test_requests_allow_same_key_from_different_senders() -> None:
+    repo = InMemoryRequests()
+    repo.add(make_request())
+    repo.add(make_request(id="req-2", from_service="svc-z"))
+    assert repo.by_idempotency_key("svc-z", "key-1") is not None
+
+
 def test_requests_replies_and_approvals() -> None:
     repo = InMemoryRequests()
+    store = InMemoryApprovals()
     reply = Reply(request_id="req-1", body="ok", usage=Usage(), created_at=T0)
     assert repo.get_reply("req-1") is None
     repo.add_reply(reply)
     assert repo.get_reply("req-1") == reply
-    a = Approval("req-1", ApprovalSubject.PLAN, Verdict.APPROVE, "", T0)
-    repo.add_approval(a)
-    assert repo.approvals_for("req-1") == [a]
-    assert repo.approvals_for("nope") == []
+    a = Approval("req-1", ApprovalSubject.PLAN, Verdict.APPROVE, "", T0, "op")
+    store.add_approval(a)
+    assert store.approvals_for("req-1") == [a]
+    assert store.approvals_for("nope") == []
 
 
 def test_registry_services_and_nodes() -> None:
