@@ -1,7 +1,4 @@
-"""In-memory-specific tests; port behaviour lives in tests/orchestra/contract/.
-
-Queue tests stay here until the queue contract suite exists (Task 5).
-"""
+"""In-memory-specific tests; port behaviour lives in tests/orchestra/contract/."""
 
 from datetime import datetime, timedelta
 
@@ -9,7 +6,6 @@ import pytest
 
 from src.orchestra.adapters.memory import (
     FixedClock,
-    InMemoryQueue,
     InMemoryTrace,
     RecordingApprovalChannel,
     SequentialIds,
@@ -17,17 +13,6 @@ from src.orchestra.adapters.memory import (
 from src.orchestra.core import ports
 from src.orchestra.core.types import Contract, ContractStatus
 from tests.orchestra import T0, make_request
-
-
-def test_queue_fifo_per_node_and_claim_once() -> None:
-    q = InMemoryQueue()
-    q.enqueue("r1", "n1")
-    q.enqueue("r2", "n1")
-    q.enqueue("r3", "n2")
-    assert q.claim("n1", T0) == "r1"
-    assert q.claim("n1", T0) == "r2"
-    assert q.claim("n1", T0) is None
-    assert q.claim("n2", T0) == "r3"
 
 
 def test_memory_trace_seq_starts_at_zero() -> None:
@@ -73,20 +58,7 @@ def test_memory_only_adapters_satisfy_protocols() -> None:
     pairs = [
         (FixedClock(T0), ports.Clock),
         (SequentialIds(), ports.IdGenerator),
-        (InMemoryQueue(), ports.MessageQueue),
         (RecordingApprovalChannel(), ports.ApprovalChannel),
     ]
     for adapter, port in pairs:
         assert isinstance(adapter, port), port.__name__
-
-
-def test_queue_ack_claimed_then_unclaimed_raises() -> None:
-    q = InMemoryQueue()
-    q.enqueue("r1", "n1")
-    q.enqueue("r2", "n1")
-    assert q.claim("n1", T0) == "r1"
-    q.ack("r1", T0)
-    with pytest.raises(KeyError):
-        q.ack("r1", T0)
-    with pytest.raises(KeyError):
-        q.ack("r2", T0)  # queued but never claimed

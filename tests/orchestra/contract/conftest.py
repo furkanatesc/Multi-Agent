@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 
 import pytest
 from sqlalchemy.orm import Session
 
 from src.orchestra.core import ports
+from src.orchestra.core.memory import MemoryStore
 
 
 @dataclass(frozen=True)
@@ -18,6 +21,9 @@ class Adapters:
     trace: ports.TraceStore
     knowledge: ports.KnowledgeRepository
     usage: ports.UsageLedger
+    queue: ports.MessageQueue  # default lease (QUEUE_LEASE)
+    make_queue: Callable[[timedelta], ports.MessageQueue]  # custom lease
+    memory: MemoryStore  # dim 384
 
 
 def _memory() -> Adapters:
@@ -30,12 +36,17 @@ def _memory() -> Adapters:
         trace=m.InMemoryTrace(),
         knowledge=m.InMemoryKnowledge(),
         usage=m.InMemoryUsageLedger(),
+        queue=m.InMemoryQueue(),
+        make_queue=lambda lease: m.InMemoryQueue(lease=lease),
+        memory=m.InMemoryMemoryStore(),
     )
 
 
 def _postgres(session: Session) -> Adapters:
     from src.orchestra.adapters.postgres.approvals import PgApprovals
     from src.orchestra.adapters.postgres.knowledge import PgKnowledge
+    from src.orchestra.adapters.postgres.memory_store import PgMemoryStore
+    from src.orchestra.adapters.postgres.queue import PgQueue
     from src.orchestra.adapters.postgres.registry import PgServiceRegistry
     from src.orchestra.adapters.postgres.requests import PgRequests
     from src.orchestra.adapters.postgres.trace import PgTrace
@@ -48,6 +59,9 @@ def _postgres(session: Session) -> Adapters:
         trace=PgTrace(session),
         knowledge=PgKnowledge(session),
         usage=PgUsageLedger(session),
+        queue=PgQueue(session),
+        make_queue=lambda lease: PgQueue(session, lease=lease),
+        memory=PgMemoryStore(session),
     )
 
 
