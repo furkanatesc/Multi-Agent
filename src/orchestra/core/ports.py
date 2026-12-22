@@ -89,7 +89,14 @@ class ApprovalStore(Protocol):
 
 @runtime_checkable
 class MessageQueue(Protocol):
-    def enqueue(self, req_id: RequestId, node: NodeName) -> None: ...
+    def enqueue(self, req_id: RequestId, node: NodeName) -> None:
+        """Queue an id for a node.
+
+        ValueError if the id is already present: pending on any node, or
+        claimed (an ended but not yet reaped lease included).
+        """
+        ...
+
     def claim(self, node: NodeName, now: datetime) -> RequestId | None:
         """FIFO per node; a claimed id is not returned again.
 
@@ -118,8 +125,8 @@ class MessageQueue(Protocol):
     def reap(self, now: datetime) -> list[RequestId]:
         """Remove and return claimed ids whose lease ended at or before `now`.
 
-        A reaped id is no longer claimed (ack/extend raise KeyError) and is
-        not claimable again.
+        The order of the returned ids is unspecified. A reaped id is no longer
+        claimed (ack/extend raise KeyError) and is not claimable again.
         """
         ...
 

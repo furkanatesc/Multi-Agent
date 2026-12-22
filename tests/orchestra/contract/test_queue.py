@@ -63,6 +63,34 @@ def test_ack_releases_claim_once(adapters: Adapters) -> None:
     assert q.claim("n1", T0) == "r2"
 
 
+def test_reenqueue_of_a_present_id_raises(adapters: Adapters) -> None:
+    q = adapters.queue
+    q.enqueue("r1", "n1")
+    with pytest.raises(ValueError):
+        q.enqueue("r1", "n1")  # pending
+    with pytest.raises(ValueError):
+        q.enqueue("r1", "n2")  # pending on another node
+    assert q.claim("n2", T0) is None
+    assert q.claim("n1", T0) == "r1"
+    with pytest.raises(ValueError):
+        q.enqueue("r1", "n1")  # claimed
+    with pytest.raises(ValueError):
+        q.enqueue("r1", "n2")  # claimed, lease ended but not yet reaped
+    assert q.claim("n1", T0) is None
+    q.extend("r1", T0 + SEC)  # the claim survived; the queue is still usable
+    q.ack("r1", T0 + SEC)
+
+
+def test_reap_order_is_unspecified(adapters: Adapters) -> None:
+    q = adapters.queue
+    for req_id in ("r2", "r1", "r3"):
+        q.enqueue(req_id, "n1")
+    assert [q.claim("n1", T0) for _ in range(2)] == ["r2", "r1"]
+    q.claim("n1", T0 + QUEUE_LEASE)
+    assert set(q.reap(T0 + QUEUE_LEASE)) == {"r1", "r2"}
+    assert q.reap(T0 + 2 * QUEUE_LEASE) == ["r3"]
+
+
 def test_reap_returns_only_expired_leases(adapters: Adapters) -> None:
     q = _claimed(adapters)
     assert q.reap(T0 + QUEUE_LEASE - SEC) == []

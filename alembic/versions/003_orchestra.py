@@ -145,15 +145,16 @@ def upgrade() -> None:
     op.create_table(
         "orchestra_queue",
         sa.Column("req_id", sa.String(64), primary_key=True),
+        sa.Column("seq", sa.BigInteger(), sa.Identity(), nullable=False),
         sa.Column("node", sa.String(128), nullable=False),
         sa.Column("enqueued_at", _TS, nullable=False),
         sa.Column("claimed_at", _TS, nullable=True),
         sa.Column("lease_until", _TS, nullable=True),
     )
     op.create_index(
-        "ix_orchestra_queue_node_enqueued_at",
+        "ix_orchestra_queue_node_seq",
         "orchestra_queue",
-        ["node", "enqueued_at"],
+        ["node", "seq"],
     )
     op.create_table(
         "orchestra_trace",

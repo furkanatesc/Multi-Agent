@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 
 from src.orchestra.adapters.postgres._mapping import utc
 from src.orchestra.adapters.postgres.models import EMBED_DIM, MemoryRow
-from src.orchestra.core.memory import MemoryChunk, MemoryHit, MemoryKind
+from src.orchestra.core.memory import (
+    MemoryChunk,
+    MemoryHit,
+    MemoryKind,
+    validate_source,
+)
 from src.orchestra.core.types import ServiceName
 
 
@@ -48,8 +53,7 @@ class PgMemoryStore:
         chunks: Sequence[MemoryChunk],
         vectors: Sequence[tuple[float, ...]],
     ) -> None:
-        if len(chunks) != len(vectors):
-            raise ValueError("chunks and vectors differ in length")
+        validate_source(service, kind, source_ref, chunks, vectors)
         for v in vectors:
             self._check(v)
         self._s.execute(
@@ -84,6 +88,8 @@ class PgMemoryStore:
     def search(
         self, vector: tuple[float, ...], *, k: int, service: ServiceName | None
     ) -> list[MemoryHit]:
+        """pgvector stores float4 while the in-memory store computes in float64,
+        so near-ties on real embeddings may order differently between them."""
         if k < 1:
             raise ValueError("k must be >= 1")
         self._check(vector)

@@ -9,7 +9,12 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from src.orchestra.core.memory import MemoryChunk, MemoryHit, MemoryKind
+from src.orchestra.core.memory import (
+    MemoryChunk,
+    MemoryHit,
+    MemoryKind,
+    validate_source,
+)
 from src.orchestra.core.types import (
     QUEUE_LEASE,
     Approval,
@@ -132,9 +137,13 @@ class InMemoryQueue:
     def __init__(self, lease: timedelta = QUEUE_LEASE) -> None:
         self._lease = lease
         self._pending: dict[NodeName, deque[RequestId]] = defaultdict(deque)
+        self._queued: set[RequestId] = set()  # pending on some node
         self._claimed: dict[RequestId, datetime] = {}  # id -> lease end
 
     def enqueue(self, req_id: RequestId, node: NodeName) -> None:
+        if req_id in self._queued or req_id in self._claimed:
+            raise ValueError(f"already queued or claimed: {req_id}")
+        self._queued.add(req_id)
         self._pending[node].append(req_id)
 
     def claim(self, node: NodeName, now: datetime) -> RequestId | None:
@@ -142,6 +151,7 @@ class InMemoryQueue:
         if not queue:
             return None
         req_id = queue.popleft()
+        self._queued.discard(req_id)
         self._claimed[req_id] = now + self._lease
         return req_id
 
@@ -294,8 +304,7 @@ class InMemoryMemoryStore:
         chunks: Sequence[MemoryChunk],
         vectors: Sequence[tuple[float, ...]],
     ) -> None:
-        if len(chunks) != len(vectors):
-            raise ValueError("chunks and vectors differ in length")
+        validate_source(service, kind, source_ref, chunks, vectors)
         for v in vectors:
             self._check(v)
         key = (service, kind, source_ref)

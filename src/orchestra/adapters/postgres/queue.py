@@ -16,18 +16,15 @@ from src.orchestra.core.types import QUEUE_LEASE, NodeName, RequestId
 
 QUEUE_CHANNEL = "orchestra_queue"
 
-# clock_timestamp(), not now(): now() is the transaction start, so several
-# enqueues in one unit of work would tie and FIFO would fall back to req_id.
-# Re-enqueueing an id resets it to a fresh, unclaimed entry.
+# FIFO is the identity `seq`; enqueued_at is for display only. A present id
+# (pending or claimed) inserts nothing: ON CONFLICT does not abort the
+# transaction, so the ValueError leaves the unit of work usable.
 _ENQUEUE = text(
     """
-    INSERT INTO orchestra_queue (req_id, node, enqueued_at, claimed_at, lease_until)
-    VALUES (:req_id, :node, clock_timestamp(), NULL, NULL)
-    ON CONFLICT (req_id) DO UPDATE
-       SET node = EXCLUDED.node,
-           enqueued_at = EXCLUDED.enqueued_at,
-           claimed_at = NULL,
-           lease_until = NULL
+    INSERT INTO orchestra_queue (req_id, node, enqueued_at)
+    VALUES (:req_id, :node, now())
+    ON CONFLICT (req_id) DO NOTHING
+    RETURNING req_id
     """
 )
 _NOTIFY = text("SELECT pg_notify(:channel, :node)")
@@ -36,7 +33,7 @@ _CLAIM = text(
     WITH next AS (
         SELECT req_id FROM orchestra_queue
          WHERE node = :node AND claimed_at IS NULL
-         ORDER BY enqueued_at, req_id
+         ORDER BY seq
          LIMIT 1
            FOR UPDATE SKIP LOCKED
     )
@@ -62,12 +59,9 @@ _ACK = text(
 )
 _REAP = text(
     """
-    WITH gone AS (
-        DELETE FROM orchestra_queue
-         WHERE claimed_at IS NOT NULL AND lease_until <= :now
-        RETURNING req_id, claimed_at
-    )
-    SELECT req_id FROM gone ORDER BY claimed_at, req_id
+    DELETE FROM orchestra_queue
+     WHERE claimed_at IS NOT NULL AND lease_until <= :now
+    RETURNING req_id
     """
 )
 
@@ -81,7 +75,9 @@ class PgQueue:
         self._lease = lease
 
     def enqueue(self, req_id: RequestId, node: NodeName) -> None:
-        self._s.execute(_ENQUEUE, {"req_id": req_id, "node": node})
+        inserted = self._s.execute(_ENQUEUE, {"req_id": req_id, "node": node})
+        if inserted.scalar_one_or_none() is None:
+            raise ValueError(f"already queued or claimed: {req_id}")
         self._s.execute(_NOTIFY, {"channel": QUEUE_CHANNEL, "node": node})
 
     def claim(self, node: NodeName, now: datetime) -> RequestId | None:

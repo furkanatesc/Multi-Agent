@@ -70,7 +70,11 @@ class MemoryStore(Protocol):
         chunks: Sequence[MemoryChunk],
         vectors: Sequence[tuple[float, ...]],
     ) -> None:
-        """Delete the old chunks of this source, then insert the new ones."""
+        """Delete the old chunks of this source, then insert the new ones.
+
+        ValueError if chunks and vectors differ in length, or if a chunk's
+        (service, kind, source_ref) differs from the arguments.
+        """
         ...
 
     def search(
@@ -88,6 +92,22 @@ class MemoryStore(Protocol):
 @runtime_checkable
 class Redactor(Protocol):
     def redact(self, text: str) -> Redaction: ...
+
+
+def validate_source(
+    service: ServiceName,
+    kind: MemoryKind,
+    source_ref: str,
+    chunks: Sequence[MemoryChunk],
+    vectors: Sequence[tuple[float, ...]],
+) -> None:
+    """For MemoryStore.replace_source adapters: ValueError unless the lengths
+    match and every chunk belongs to the source being replaced."""
+    if len(chunks) != len(vectors):
+        raise ValueError("chunks and vectors differ in length")
+    for c in chunks:
+        if (c.service, c.kind, c.source_ref) != (service, kind, source_ref):
+            raise ValueError(f"chunk {c.id} does not belong to this source")
 
 
 def chunk_text(text: str, size: int = 1000, overlap: int = 150) -> list[str]:

@@ -173,6 +173,15 @@ def test_dim_mismatch_and_bad_k_raise_before_any_sql(adapters: Adapters) -> None
         store.replace_source("svc-a", MemoryKind.DOC, "s1", [c], [(1.0, 0.0)])
     with pytest.raises(ValueError):
         store.replace_source("svc-a", MemoryKind.DOC, "s1", [c], [])
+    for wrong in (
+        _chunk("svc-b", MemoryKind.DOC, "s1", 0),
+        _chunk("svc-a", MemoryKind.REPLY, "s1", 0),
+        _chunk("svc-a", MemoryKind.DOC, "s2", 0),
+    ):
+        with pytest.raises(ValueError):
+            store.replace_source(
+                "svc-a", MemoryKind.DOC, "s1", [c, wrong], [_vec(e0=1)] * 2
+            )
     with pytest.raises(ValueError):
         store.search((1.0,) * (DIM + 1), k=5, service=None)
     with pytest.raises(ValueError):
@@ -212,6 +221,6 @@ def test_memory_row_has_no_pii(pg_session: Session) -> None:
     assert svc.ingest("svc-a", MemoryKind.DOC, "d1", body) == 1
     stored = pg_session.scalars(text("SELECT text FROM orchestra_memory")).all()
     assert len(stored) == 1
-    assert "10000000146" not in stored[0]
-    assert "0532 123 45 67" not in stored[0]
+    for fragment in ("0532 123 45 67", "123 45 67", "0000000146"):
+        assert fragment not in stored[0]
     assert "randevu yarın" in stored[0]

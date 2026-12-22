@@ -128,11 +128,11 @@ class ApprovalRow(Base):
 
 class QueueRow(Base):
     __tablename__ = "orchestra_queue"
-    __table_args__ = (
-        Index("ix_orchestra_queue_node_enqueued_at", "node", "enqueued_at"),
-    )
+    __table_args__ = (Index("ix_orchestra_queue_node_seq", "node", "seq"),)
 
     req_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # Exact FIFO key: strictly increasing per enqueue, unlike any timestamp.
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
     node: Mapped[str] = mapped_column(String(128), nullable=False)
     enqueued_at: Mapped[datetime] = mapped_column(_TS, nullable=False)
     claimed_at: Mapped[Optional[datetime]] = mapped_column(_TS, nullable=True)
