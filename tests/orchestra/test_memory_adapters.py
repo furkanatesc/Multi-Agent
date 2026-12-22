@@ -16,7 +16,19 @@ from src.orchestra.adapters.memory import (
     SequentialIds,
 )
 from src.orchestra.core import ports
-from src.orchestra.core.types import RequestStatus, Usage
+from src.orchestra.core.types import (
+    Approval,
+    ApprovalSubject,
+    Contract,
+    ContractStatus,
+    DecisionRecord,
+    Node,
+    Reply,
+    RequestStatus,
+    Service,
+    Usage,
+    Verdict,
+)
 from tests.orchestra import T0, make_request
 
 
@@ -29,7 +41,6 @@ def test_queue_fifo_per_node_and_claim_once() -> None:
     assert q.claim("n1") == "r2"
     assert q.claim("n1") is None
     assert q.claim("n2") == "r3"
-    q.ack("r1")
 
 
 def test_trace_seq_monotonic_from_zero_and_filter_by_subject() -> None:
@@ -87,9 +98,11 @@ def test_fixed_clock_advances_and_requires_aware() -> None:
 def test_recording_channel_records() -> None:
     ch = RecordingApprovalChannel()
     req = make_request()
+    c = _contract()
     ch.notify_pending(req)
+    ch.notify_contract(c)
     assert ch.pending == [req]
-    assert ch.contracts == []
+    assert ch.contracts == [c]
 
 
 def test_adapters_satisfy_protocols() -> None:
@@ -106,3 +119,97 @@ def test_adapters_satisfy_protocols() -> None:
     ]
     for adapter, port in pairs:
         assert isinstance(adapter, port), port.__name__
+
+
+def test_queue_ack_claimed_then_unclaimed_raises() -> None:
+    q = InMemoryQueue()
+    q.enqueue("r1", "n1")
+    q.enqueue("r2", "n1")
+    assert q.claim("n1") == "r1"
+    q.ack("r1")
+    with pytest.raises(KeyError):
+        q.ack("r1")
+    with pytest.raises(KeyError):
+        q.ack("r2")  # queued but never claimed
+
+
+def test_requests_reject_duplicate_id_and_key() -> None:
+    repo = InMemoryRequests()
+    repo.add(make_request())
+    with pytest.raises(ValueError):
+        repo.add(make_request(idempotency_key="other"))
+    with pytest.raises(ValueError):
+        repo.add(make_request(id="req-2"))
+
+
+def test_requests_replies_and_approvals() -> None:
+    repo = InMemoryRequests()
+    reply = Reply(request_id="req-1", body="ok", usage=Usage(), created_at=T0)
+    assert repo.get_reply("req-1") is None
+    repo.add_reply(reply)
+    assert repo.get_reply("req-1") == reply
+    a = Approval("req-1", ApprovalSubject.PLAN, Verdict.APPROVE, "", T0)
+    repo.add_approval(a)
+    assert repo.approvals_for("req-1") == [a]
+    assert repo.approvals_for("nope") == []
+
+
+def test_registry_services_and_nodes() -> None:
+    reg = InMemoryRegistry()
+    assert reg.get("s") is None
+    svc = Service(name="s", node="n1", path="/s")
+    reg.upsert(svc)
+    reg.upsert(Service(name="t", node="n1", path="/t"))
+    assert reg.get("s") == svc
+    assert [x.name for x in reg.list()] == ["s", "t"]
+    node = Node(name="n1", os="linux")
+    assert reg.get_node("n1") is None
+    reg.upsert_node(node)
+    assert reg.get_node("n1") == node
+
+
+def _contract(id: str = "c1", name: str = "api", **kw: object) -> Contract:  # noqa: A002
+    fields: dict[str, object] = {
+        "id": id,
+        "name": name,
+        "parties": ("a", "b"),
+        "text": "t",
+        "version": 1,
+        "status": ContractStatus.PROPOSED,
+        "endorsed_by": frozenset[str](),
+        "source_request_ids": (),
+        "created_at": T0,
+    }
+    fields.update(kw)
+    return Contract(**fields)  # type: ignore[arg-type]
+
+
+def test_knowledge_contracts_and_decisions() -> None:
+    k = InMemoryKnowledge()
+    k.add_contract(_contract())
+    k.add_contract(_contract("c2", "other"))
+    assert k.get_contract("c1") == _contract()
+    assert k.get_contract("zz") is None
+    assert [c.id for c in k.contracts("api")] == ["c1"]
+    assert len(k.contracts()) == 2
+    agreed = _contract(status=ContractStatus.AGREED)
+    k.update_contract(agreed)
+    assert k.get_contract("c1") == agreed
+    with pytest.raises(KeyError):
+        k.update_contract(_contract("missing"))
+    d1 = DecisionRecord("d1", "scope-a", "x", "src", T0)
+    d2 = DecisionRecord("d2", "scope-b", "y", "src", T0)
+    k.add_decision(d1)
+    k.add_decision(d2)
+    assert k.decisions("scope-a") == [d1]
+    assert k.decisions() == [d1, d2]
+
+
+def test_trace_payload_is_copied_not_aliased() -> None:
+    t = InMemoryTrace()
+    payload: dict[str, object] = {"k": 1}
+    event = t.append("a", ("r1",), payload, T0)
+    payload["k"] = 2
+    payload["new"] = True
+    assert dict(event.payload) == {"k": 1}
+    assert dict(t.list()[0].payload) == {"k": 1}

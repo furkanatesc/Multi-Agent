@@ -6,6 +6,7 @@ import builtins
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from src.orchestra.core.types import (
     Approval,
@@ -78,6 +79,10 @@ class InMemoryRequests:
         self._approvals: dict[str, list[Approval]] = defaultdict(list)
 
     def add(self, req: Request) -> None:
+        if req.id in self._requests:
+            raise ValueError(f"duplicate request id: {req.id}")
+        if self.by_idempotency_key(req.idempotency_key) is not None:
+            raise ValueError(f"duplicate idempotency key: {req.idempotency_key}")
         self._requests[req.id] = req
 
     def get(self, id: RequestId) -> Request | None:  # noqa: A002
@@ -129,7 +134,7 @@ class InMemoryQueue:
         return req_id
 
     def ack(self, req_id: RequestId) -> None:
-        self._claimed.discard(req_id)
+        self._claimed.remove(req_id)  # KeyError if not currently claimed
 
 
 class InMemoryTrace:
@@ -210,3 +215,18 @@ class InMemoryUsageLedger:
 
     def total_for_day(self, service: ServiceName, day: date) -> Usage:
         return self._totals.get((service, day), Usage())
+
+
+if TYPE_CHECKING:
+    # Static conformance: mypy --strict flags any signature drift vs. the ports.
+    from src.orchestra.core import ports as _p
+
+    _clock: _p.Clock = FixedClock(datetime(2026, 1, 1, tzinfo=UTC))
+    _ids: _p.IdGenerator = SequentialIds()
+    _registry: _p.ServiceRegistry = InMemoryRegistry()
+    _requests: _p.RequestRepository = InMemoryRequests()
+    _queue: _p.MessageQueue = InMemoryQueue()
+    _trace: _p.TraceStore = InMemoryTrace()
+    _channel: _p.ApprovalChannel = RecordingApprovalChannel()
+    _knowledge: _p.KnowledgeRepository = InMemoryKnowledge()
+    _ledger: _p.UsageLedger = InMemoryUsageLedger()
