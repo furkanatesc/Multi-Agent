@@ -8,13 +8,11 @@ from types import MappingProxyType
 
 from src.orchestra.core.memory import Redaction
 
-_IBAN = re.compile(
-    r"(?<![\w])TR\d{2}(?:[\s-]?\d{4}){5}[\s-]?\d{2}(?!\d)", re.IGNORECASE
-)
+_IBAN = re.compile(r"(?<!\d)TR\d{2}(?:[\s-]?\d{4}){5}[\s-]?\d{2}(?!\d)", re.IGNORECASE)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _TCKN = re.compile(r"(?<!\d)[1-9](?:[ .\-]?\d){10}(?!\d)")
 _PHONE = re.compile(
-    r"(?<!\d)(?:(?:\+90|90|0)[\s.\-]*)?\(?[2-5]\d{2}\)?"
+    r"(?<!\d)\(?(?:(?:\+90|90|0)[\s.\-]*)?\(?[2-5]\d{2}\)?"
     r"[\s.\-]*\d{3}[\s.\-]*\d{2}[\s.\-]*\d{2}(?!\d)"
 )
 

@@ -105,3 +105,26 @@ def test_counts_read_only() -> None:
     r = RuleRedactor().redact("x")
     with pytest.raises(TypeError):
         r.counts["tckn"] = 5  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("IBANTR330006100519786457841326", "IBAN[IBAN]"),
+        ("iban_TR33 0006 1005 1978 6457 8413 26", "iban_[IBAN]"),
+    ],
+)
+def test_iban_glued_to_word(text: str, expected: str) -> None:
+    assert RuleRedactor().redact(text).text == expected
+
+
+def test_phone_with_leading_parenthesis() -> None:
+    assert RuleRedactor().redact("ara (0532) 123 45 67 x").text == "ara [TELEFON] x"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("TCKN:10000000146", "TCKN:[TCKN]"), ("tel0532 123 45 67", "tel[TELEFON]")],
+)
+def test_pii_glued_to_words(text: str, expected: str) -> None:
+    assert RuleRedactor().redact(text).text == expected
