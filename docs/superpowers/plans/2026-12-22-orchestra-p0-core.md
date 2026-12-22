@@ -316,12 +316,13 @@ Build requests in tests with a local helper `make_request(**overrides) -> Reques
 ### Task 6: Contracts and decisions; docs
 
 **Files:**
-- Modify: `src/orchestra/core/service.py`, `src/orchestra/core/__init__.py`, `CHANGELOG.md`, `docs/03_roadmap.md`
+- Create: `src/orchestra/core/knowledge.py`. It holds `KnowledgeService(*, registry, knowledge, trace, approvals, clock, ids)`, which contains the contract and decision logic. *(Ruling after Task 5: `service.py` is already ~370 lines.)*
+- Modify: `src/orchestra/core/service.py`. `OrchestrationService` builds one `KnowledgeService` from its own ports and exposes the methods below as one-line delegations, so callers see one service. Also modify `src/orchestra/core/__init__.py`, `CHANGELOG.md` and `docs/03_roadmap.md`.
 - Test: `tests/orchestra/test_contracts.py`
 
 **Interfaces:**
 - Consumes: Task 5 service, Task 2 `KnowledgeRepository`.
-- Produces (methods on `OrchestrationService`):
+- Produces: methods on `KnowledgeService`, each delegated from `OrchestrationService` with the same signature.
   - `propose_contract(self, *, name: str, parties: Sequence[ServiceName], text: str, proposer: ServiceName, source_request_ids: Sequence[RequestId] = ()) -> Contract`:
     - The proposer must be in `parties` and every party must be registered (`UnknownService`).
     - `version` is the highest version for that name plus 1. The status is `PROPOSED` and `endorsed_by={proposer}`.
