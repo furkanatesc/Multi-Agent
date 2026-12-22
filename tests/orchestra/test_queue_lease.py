@@ -38,7 +38,7 @@ def test_extend_and_ack_unclaimed_raise() -> None:
     with pytest.raises(KeyError):
         q.extend("r1", T0)
     with pytest.raises(KeyError):
-        q.ack("r1")
+        q.ack("r1", T0)
 
 
 def test_reaped_id_is_not_claimable_again() -> None:
@@ -46,7 +46,7 @@ def test_reaped_id_is_not_claimable_again() -> None:
     q.reap(T0 + QUEUE_LEASE)
     assert q.claim("n1", T0 + QUEUE_LEASE) is None
     with pytest.raises(KeyError):
-        q.ack("r1")
+        q.ack("r1", T0)
 
 
 def test_custom_lease() -> None:
@@ -54,3 +54,17 @@ def test_custom_lease() -> None:
     q.enqueue("r1", "n1")
     q.claim("n1", T0)
     assert q.reap(T0 + timedelta(minutes=1)) == ["r1"]
+
+
+def test_extend_after_lease_end_raises_but_reap_still_returns_it() -> None:
+    q = _claimed()
+    with pytest.raises(KeyError):
+        q.extend("r1", T0 + QUEUE_LEASE)
+    assert q.reap(T0 + QUEUE_LEASE) == ["r1"]
+
+
+def test_ack_after_lease_end_raises_but_reap_still_returns_it() -> None:
+    q = _claimed()
+    with pytest.raises(KeyError):
+        q.ack("r1", T0 + QUEUE_LEASE)
+    assert q.reap(T0 + QUEUE_LEASE) == ["r1"]

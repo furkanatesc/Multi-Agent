@@ -12,6 +12,8 @@ from src.orchestra.core._request_rules import (
     check_action_step,
     check_hold,
     check_replay,
+    extend_claim,
+    reap_claims,
     release_claim,
     require_operator,
     utc_day,
@@ -212,7 +214,7 @@ class OrchestrationService:
         now = self._clock.now()
         plan = Plan(req.id, tuple(steps), risk_notes, now)
         moved = transition(req, _S.AWAITING_APPROVAL, now)
-        ack_claim(self._queue, req.id, "plan_before_claim")
+        ack_claim(self._queue, req.id, now, "plan_before_claim")
         moved = replace(moved, plan=plan, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
@@ -277,7 +279,7 @@ class OrchestrationService:
         reason = f"action:{step_index}"
         moved = transition(req, _S.AWAITING_APPROVAL, now, reason=reason)
         check_action_step(req, step_index)
-        ack_claim(self._queue, req.id, "action_without_claim")
+        ack_claim(self._queue, req.id, now, "action_without_claim")
         moved = replace(moved, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
@@ -302,7 +304,8 @@ class OrchestrationService:
         self._approval_store.add_approval(
             Approval(req.id, ApprovalSubject.PLAN, Verdict.REJECT, note, now, operator)
         )
-        release_claim(self._queue, req.id)  # unclaimed entries are skipped by claim
+        # unclaimed entries are skipped by claim
+        release_claim(self._queue, req.id, now)
         self._emit(
             "request.cancelled",
             moved,
@@ -316,7 +319,7 @@ class OrchestrationService:
         while (req_id := self._queue.claim(node, self._clock.now())) is not None:
             req = self._requests.get(req_id)
             if req is None or req.status not in _ENQUEUED:
-                self._queue.ack(req_id)  # stale entry (expired, rejected, ...)
+                self._queue.ack(req_id, self._clock.now())  # stale entry
                 continue
             if req.status is _S.PLANNING:
                 self._emit("request.planning", req, {"node": node})
@@ -339,10 +342,10 @@ class OrchestrationService:
         moved = transition(req, _S.DELIVERED if delivered_ref else _S.ANSWERED, now)
         priced = self._prices.price(usage)
         reply = Reply(req.id, body, priced, now, delivered_ref)
+        ack_claim(self._queue, req.id, now, "claim_lost")  # before any write
         self._requests.update(moved)
         self._requests.add_reply(reply)
         self._ledger.record(req.to_service, priced, now)
-        release_claim(self._queue, req.id)
         self._emit(
             "request.completed",
             moved,
@@ -353,9 +356,10 @@ class OrchestrationService:
 
     def fail(self, req_id: RequestId, error: str) -> Request:
         req = self._get(req_id)
-        moved = transition(req, _S.FAILED, self._clock.now(), reason=error)
+        now = self._clock.now()
+        moved = transition(req, _S.FAILED, now, reason=error)
         self._requests.update(moved)
-        release_claim(self._queue, req.id)
+        release_claim(self._queue, req.id, now)
         self._emit("request.failed", moved, {"error": error})
         return moved
 
@@ -364,22 +368,19 @@ class OrchestrationService:
         req = self._get(req_id)
         if req.status not in (_S.PLANNING, _S.RUNNING):
             raise InvalidTransition(f"{req.status} -> heartbeat")
-        try:
-            self._queue.extend(req_id, self._clock.now())
-        except KeyError:
-            raise InvalidTransition("heartbeat_without_claim") from None
+        extend_claim(self._queue, req_id, self._clock.now())
         return req
 
     def reap_stalled(self) -> list[Request]:
-        """Fail PLANNING/RUNNING requests whose claim lease ran out."""
+        """Fail PLANNING/RUNNING requests whose claim lease ran out.
+
+        Must run inside one unit of work: the queue removal and the request
+        failures commit together.
+        """
+        now = self._clock.now()
         failed: list[Request] = []
-        for req_id in self._queue.reap(self._clock.now()):
-            req = self._requests.get(req_id)
-            if req is None or req.status not in (_S.PLANNING, _S.RUNNING):
-                continue
-            moved = transition(
-                req, _S.FAILED, self._clock.now(), reason="lease_expired"
-            )
+        for req in reap_claims(self._queue, self._requests, now):
+            moved = transition(req, _S.FAILED, now, reason="lease_expired")
             self._requests.update(moved)
             self._emit("request.failed", moved, {"error": "lease_expired"})
             failed.append(moved)

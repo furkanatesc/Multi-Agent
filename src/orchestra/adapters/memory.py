@@ -140,12 +140,16 @@ class InMemoryQueue:
         self._claimed[req_id] = now + self._lease
         return req_id
 
-    def ack(self, req_id: RequestId) -> None:
-        del self._claimed[req_id]  # KeyError if not currently claimed
+    def _require_held(self, req_id: RequestId, now: datetime) -> None:
+        if self._claimed[req_id] <= now:  # KeyError if not claimed
+            raise KeyError(req_id)  # lease ended: no longer held, reap returns it
+
+    def ack(self, req_id: RequestId, now: datetime) -> None:
+        self._require_held(req_id, now)
+        del self._claimed[req_id]
 
     def extend(self, req_id: RequestId, now: datetime) -> None:
-        if req_id not in self._claimed:
-            raise KeyError(req_id)
+        self._require_held(req_id, now)
         self._claimed[req_id] = now + self._lease
 
     def reap(self, now: datetime) -> list[RequestId]:

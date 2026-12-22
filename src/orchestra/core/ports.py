@@ -88,16 +88,26 @@ class MessageQueue(Protocol):
     def claim(self, node: NodeName, now: datetime) -> RequestId | None:
         """FIFO per node; a claimed id is not returned again.
 
-        The claim holds a lease until `now + QUEUE_LEASE`.
+        The claim holds a lease until `now + lease` (the adapter's lease,
+        default QUEUE_LEASE).
         """
         ...
 
-    def ack(self, req_id: RequestId) -> None:
-        """Release a claimed id; raises KeyError if it is not claimed."""
+    def ack(self, req_id: RequestId, now: datetime) -> None:
+        """Release a claimed id.
+
+        Raises KeyError if it is not claimed, or if its lease has ended
+        (lease end <= `now`): an expired claim is no longer held, even before
+        reap. Reap still returns it.
+        """
         ...
 
     def extend(self, req_id: RequestId, now: datetime) -> None:
-        """Renew the lease to `now + QUEUE_LEASE`; KeyError if not claimed."""
+        """Renew the lease to `now + lease` (the adapter's lease).
+
+        Raises KeyError if not claimed or if the lease has already ended
+        (lease end <= `now`); reap still returns such an id.
+        """
         ...
 
     def reap(self, now: datetime) -> list[RequestId]:

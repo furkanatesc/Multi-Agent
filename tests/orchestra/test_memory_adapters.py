@@ -129,11 +129,11 @@ def test_queue_ack_claimed_then_unclaimed_raises() -> None:
     q.enqueue("r1", "n1")
     q.enqueue("r2", "n1")
     assert q.claim("n1", T0) == "r1"
-    q.ack("r1")
+    q.ack("r1", T0)
     with pytest.raises(KeyError):
-        q.ack("r1")
+        q.ack("r1", T0)
     with pytest.raises(KeyError):
-        q.ack("r2")  # queued but never claimed
+        q.ack("r2", T0)  # queued but never claimed
 
 
 def test_requests_reject_duplicate_id_and_key() -> None:

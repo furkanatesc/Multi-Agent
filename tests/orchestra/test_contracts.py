@@ -214,7 +214,7 @@ def test_decide_contract_requires_operator(env: Env, operator: str) -> None:
     assert env.approval_store.approvals_for(c.id) == []
 
 
-def test_knowledge_service_uses_approval_store(env: Env) -> None:
+def test_knowledge_service_uses_approval_store() -> None:
     registry = InMemoryRegistry()
     for name in ("a", "b"):
         registry.upsert(Service(name, node="n1", path=f"/{name}"))
