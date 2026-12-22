@@ -18,6 +18,11 @@ class ModelPrice:
 
 @dataclass(frozen=True)
 class PriceTable:
+    """Versioned per-model prices.
+
+    Intentionally unhashable: `models` is a MappingProxyType (value equality kept).
+    """
+
     version: str
     models: Mapping[str, ModelPrice]
 
@@ -56,17 +61,20 @@ def check_budget(spent: Usage, budget: Budget, billing: BillingMode) -> BudgetCh
         cap = budget.daily_tokens
         if cap is not None and spent.total_tokens >= cap:
             return BudgetCheck(True, "daily_token_cap")
-    else:
+    elif billing is BillingMode.API:
         usd = budget.daily_usd
         if usd is not None and spent.cost_usd >= usd:
             return BudgetCheck(True, "daily_usd_cap")
+    else:
+        return BudgetCheck(True, "unknown_billing_mode")  # fail closed
     return BudgetCheck(False, "")
 
 
-def over_budget_status(kind: RequestKind) -> RequestStatus | None:
-    """Status for a request that hit its cap (service sets reason `budget_exceeded`)."""
+def over_budget_status(kind: RequestKind) -> RequestStatus:
+    """Status for a request that hit its cap (service sets reason `budget_exceeded`).
+
+    Unknown kinds fail closed to REJECTED.
+    """
     if kind in (RequestKind.CHANGE, RequestKind.HANDOFF):
         return RequestStatus.AWAITING_APPROVAL
-    if kind in (RequestKind.ASK, RequestKind.NOTIFY):
-        return RequestStatus.REJECTED
-    return None
+    return RequestStatus.REJECTED

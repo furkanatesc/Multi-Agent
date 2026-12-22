@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from src.orchestra.core import (
@@ -77,3 +79,51 @@ def test_over_budget_status_by_kind() -> None:
     assert over_budget_status(RequestKind.HANDOFF) == RequestStatus.AWAITING_APPROVAL
     assert over_budget_status(RequestKind.ASK) == RequestStatus.REJECTED
     assert over_budget_status(RequestKind.NOTIFY) == RequestStatus.REJECTED
+
+
+def test_price_table_is_unhashable() -> None:
+    with pytest.raises(TypeError):
+        hash(_table())
+
+
+def test_price_cache_tokens() -> None:
+    priced = _table().price(Usage(cache_tokens=1_000_000, model="m"))
+    assert priced.cost_usd == 0.3
+
+
+def test_price_rounds_to_six_decimals() -> None:
+    table = PriceTable(version="v", models={"m": ModelPrice(1.0, 0.0, 0.0)})
+    # 1 token * 1.0 / 1e6 = 1e-6; 1.5 tokens-equivalent via price 1.5 -> 1.5e-6
+    table2 = PriceTable(version="v", models={"m": ModelPrice(1.4, 0.0, 0.0)})
+    assert table.price(Usage(input_tokens=1, model="m")).cost_usd == 0.000001
+    assert table2.price(Usage(input_tokens=1, model="m")).cost_usd == 0.000001
+    table3 = PriceTable(version="v", models={"m": ModelPrice(1.6, 0.0, 0.0)})
+    assert table3.price(Usage(input_tokens=1, model="m")).cost_usd == 0.000002
+
+
+@pytest.mark.parametrize("billing", list(BillingMode))
+def test_no_caps_never_over(billing: BillingMode) -> None:
+    spent = Usage(input_tokens=10**9, cost_usd=10**6)
+    assert not check_budget(spent, Budget(), billing).over
+
+
+def test_api_without_usd_cap_not_over_even_with_large_spend() -> None:
+    spent = Usage(cost_usd=10**6)
+    assert not check_budget(spent, Budget(daily_tokens=1), BillingMode.API).over
+
+
+def test_subscription_without_token_cap_not_over() -> None:
+    spent = Usage(input_tokens=10**9)
+    budget = Budget(daily_usd=1.0)
+    assert not check_budget(spent, budget, BillingMode.SUBSCRIPTION).over
+
+
+def test_unknown_billing_mode_fails_closed() -> None:
+    bad = cast("BillingMode", "bogus")
+    check = check_budget(Usage(), Budget(), bad)
+    assert check.over
+    assert check.reason == "unknown_billing_mode"
+
+
+def test_over_budget_status_unknown_kind_fails_closed() -> None:
+    assert over_budget_status(cast("RequestKind", "bogus")) == RequestStatus.REJECTED
