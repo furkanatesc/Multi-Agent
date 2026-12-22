@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -15,6 +15,7 @@ from src.orchestra.core.policy import (
     needs_approval,
 )
 from src.orchestra.core.types import (
+    OrchestraError,
     Plan,
     PlanStep,
     Policy,
@@ -206,3 +207,14 @@ def test_planning_allows_command_only() -> None:
     ):
         result = check_action(req, category, "x")
         assert result == ActionCheck(False, "planning_read_only")
+
+
+@pytest.mark.parametrize("kind", list(RequestKind))
+def test_initial_status_unknown_policy_fails_closed(kind: RequestKind) -> None:
+    with pytest.raises(OrchestraError, match="unknown_policy"):
+        initial_status(kind, cast(Policy, "approved"))  # plain str, not the enum
+
+
+def test_initial_status_unknown_kind_needs_planning() -> None:
+    kind = cast(RequestKind, "mystery")
+    assert initial_status(kind, Policy.APPROVED) is RequestStatus.PLANNING

@@ -96,7 +96,7 @@ class KnowledgeService:
                 "name": name,
                 "version": contract.version,
                 "proposer": proposer,
-                "parties": list(contract.parties),
+                "parties": tuple(contract.parties),
             },
         )
         return contract

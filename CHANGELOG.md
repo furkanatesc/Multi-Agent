@@ -14,6 +14,7 @@ This file is updated at every **sprint & PR closure**.
 - Domain and lifecycle: frozen domain types, the request state machine (`lifecycle.transition`), idempotent submission, chain-depth limit and approval deadlines with expiry.
 - Plan-scoped approvals: policy (`automatic` / `approved`), plan approval, and per-action approval for restart/deploy/send steps. `check_action` fails closed.
 - Budgets: price table, per-service daily budget check by billing mode, and a usage ledger.
+- Operator and runtime hooks: `OrchestrationService.cancel` (operator cancels a queued, planning or awaiting request; recorded and traced) and `authorize_action` (checks an action against the stored request and traces `action.allowed` / `action.denied`). Enum inputs fail closed (`unknown_policy`, `unknown_verdict`), a reused idempotency key with different content raises `idempotency_conflict`, budget days are UTC, and planning pick-up is traced (`request.planning`).
 - Contracts and decisions: `KnowledgeService` (delegated from `OrchestrationService`) with versioned contracts. Party endorsement never makes a contract binding; only operator approval does, and it supersedes earlier agreed versions. A decision log and a trace event for every change.
 - In-memory adapters: registry, requests, queue, trace, knowledge, usage ledger, approval channel, fixed clock and sequential ids.
 

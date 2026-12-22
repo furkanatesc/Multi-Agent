@@ -5,13 +5,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from src.orchestra.core._request_rules import (
+    BUDGET_EXCEEDED,
+    ack_claim,
+    approval_target,
+    check_action_step,
+    check_hold,
+    check_replay,
+    release_claim,
+    utc_day,
+)
 from src.orchestra.core.knowledge import KnowledgeService
 from src.orchestra.core.lifecycle import transition
-from src.orchestra.core.policy import (
-    PER_ACTION_CATEGORIES,
-    initial_status,
-    needs_approval,
-)
+from src.orchestra.core.policy import ActionCheck, check_action, initial_status
 from src.orchestra.core.ports import (
     ApprovalChannel,
     Clock,
@@ -35,15 +41,14 @@ from src.orchestra.core.types import (
     NodeName,
     OrchestraError,
     Plan,
-    PlanRequired,
     PlanStep,
-    Policy,
     Reply,
     Request,
     RequestId,
     RequestKind,
     RequestStatus,
     ServiceName,
+    StepCategory,
     UnknownService,
     Usage,
     Verdict,
@@ -56,9 +61,9 @@ from src.orchestra.core.usage import (
 )
 
 _S = RequestStatus
-_BUDGET = "budget_exceeded"
 _ENQUEUED = (_S.QUEUED, _S.PLANNING)
 _EXPIRABLE = (_S.QUEUED, _S.AWAITING_APPROVAL)
+_CANCELLABLE = (_S.QUEUED, _S.PLANNING, _S.AWAITING_APPROVAL)
 
 
 class OrchestrationService:
@@ -116,6 +121,13 @@ class OrchestrationService:
     ) -> Request:
         existing = self._requests.by_idempotency_key(idempotency_key)
         if existing is not None:
+            check_replay(
+                existing,
+                from_service=from_service,
+                to_service=to_service,
+                kind=kind,
+                body=body,
+            )
             return existing
         target = self._registry.get(to_service)
         if target is None:
@@ -138,7 +150,7 @@ class OrchestrationService:
         if depth > MAX_CHAIN_DEPTH:
             status, reason = _S.REJECTED, "chain_depth_exceeded"
         elif self._over_budget(to_service, target.node):
-            status, reason = over_budget_status(kind), _BUDGET
+            status, reason = over_budget_status(kind), BUDGET_EXCEEDED
 
         req = Request(
             id=self._ids.new_id("req"),
@@ -178,7 +190,7 @@ class OrchestrationService:
     def _over_budget(self, service: ServiceName, node: NodeName) -> bool:
         node_info = self._registry.get_node(node)
         billing = BillingMode.SUBSCRIPTION if node_info is None else node_info.billing
-        spent = self._ledger.total_for_day(service, self._clock.now().date())
+        spent = self._ledger.total_for_day(service, utc_day(self._clock.now()))
         budget = self._budgets.get(service, Budget())
         return check_budget(spent, budget, billing).over
 
@@ -196,7 +208,7 @@ class OrchestrationService:
         now = self._clock.now()
         plan = Plan(req.id, tuple(steps), risk_notes, now)
         moved = transition(req, _S.AWAITING_APPROVAL, now)
-        self._ack(req.id, "plan_before_claim")
+        ack_claim(self._queue, req.id, "plan_before_claim")
         moved = replace(moved, plan=plan, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
@@ -210,28 +222,27 @@ class OrchestrationService:
         note: str = "",
         step_index: int | None = None,
     ) -> Request:
+        if verdict is not Verdict.APPROVE and verdict is not Verdict.REJECT:
+            raise OrchestraError("unknown_verdict")
         self.expire_overdue()
         req = self._get(req_id)
         if req.status is not _S.AWAITING_APPROVAL:
             raise InvalidTransition(f"{req.status} -> decide")
-        action_hold = req.reason.startswith("action:")
-        if step_index is None and action_hold:
-            raise InvalidTransition("action_hold_needs_step_index")
-        if step_index is not None and req.reason != f"action:{step_index}":
-            raise InvalidTransition("step_index_mismatch")
+        check_hold(req, step_index)
 
         now = self._clock.now()
         if verdict is Verdict.REJECT:
             moved = transition(req, _S.REJECTED, now, reason="rejected")
         else:
             moved = self._approve(req, step_index)
+        node = self._node_of(moved) if moved.status in _ENQUEUED else None
         self._requests.update(moved)
         subject = ApprovalSubject.PLAN if step_index is None else ApprovalSubject.ACTION
         self._requests.add_approval(
             Approval(req.id, subject, verdict, note, now, step_index)
         )
-        if moved.status in _ENQUEUED:
-            self._queue.enqueue(moved.id, self._node_of(moved))
+        if node is not None:
+            self._queue.enqueue(moved.id, node)
         self._emit(
             "approval.decided",
             moved,
@@ -247,19 +258,8 @@ class OrchestrationService:
         now = self._clock.now()
         actions = req.approved_actions
         if step_index is not None:
-            to, actions = _S.QUEUED, actions | {step_index}
-        elif req.plan is None and req.reason == _BUDGET:
-            to = initial_status(req.kind, req.policy_snapshot)
-        else:
-            to = _S.QUEUED
-        if (
-            to is _S.QUEUED
-            and req.plan is None
-            and needs_approval(req.kind)
-            and req.policy_snapshot is Policy.APPROVED
-        ):
-            raise PlanRequired(req.id)
-        moved = transition(req, to, now)
+            actions = actions | {step_index}
+        moved = transition(req, approval_target(req, step_index), now)
         return replace(
             moved, reason="", approved_actions=actions, deadline=now + APPROVAL_TTL
         )
@@ -269,17 +269,31 @@ class OrchestrationService:
         now = self._clock.now()
         reason = f"action:{step_index}"
         moved = transition(req, _S.AWAITING_APPROVAL, now, reason=reason)
-        steps = () if req.plan is None else req.plan.steps
-        if not (
-            0 <= step_index < len(steps)
-            and steps[step_index].category in PER_ACTION_CATEGORIES
-        ):
-            raise OrchestraError("invalid_step_index")
-        self._ack(req.id, "action_without_claim")
+        check_action_step(req, step_index)
+        ack_claim(self._queue, req.id, "action_without_claim")
         moved = replace(moved, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
         self._emit("approval.requested", moved, {"step_index": step_index})
+        return moved
+
+    def cancel(self, req_id: RequestId, *, operator: str, note: str = "") -> Request:
+        """Operator cancels a request that has not started running."""
+        req = self._get(req_id)
+        if req.status not in _CANCELLABLE:
+            raise InvalidTransition(f"{req.status} -> cancel")
+        now = self._clock.now()
+        moved = transition(req, _S.REJECTED, now, reason="cancelled")
+        self._requests.update(moved)
+        self._requests.add_approval(
+            Approval(req.id, ApprovalSubject.PLAN, Verdict.REJECT, note, now)
+        )
+        release_claim(self._queue, req.id)  # unclaimed entries are skipped by claim
+        self._emit(
+            "request.cancelled",
+            moved,
+            {"operator": operator, "from_status": str(req.status)},
+        )
         return moved
 
     # -- execution ------------------------------------------------------------
@@ -291,6 +305,7 @@ class OrchestrationService:
                 self._queue.ack(req_id)  # stale entry (expired, rejected, ...)
                 continue
             if req.status is _S.PLANNING:
+                self._emit("request.planning", req, {"node": node})
                 return req
             moved = transition(req, _S.RUNNING, self._clock.now())
             self._requests.update(moved)
@@ -313,7 +328,7 @@ class OrchestrationService:
         self._requests.update(moved)
         self._requests.add_reply(reply)
         self._ledger.record(req.to_service, priced, now)
-        self._release(req.id)
+        release_claim(self._queue, req.id)
         self._emit(
             "request.completed",
             moved,
@@ -326,7 +341,7 @@ class OrchestrationService:
         req = self._get(req_id)
         moved = transition(req, _S.FAILED, self._clock.now(), reason=error)
         self._requests.update(moved)
-        self._release(req.id)
+        release_claim(self._queue, req.id)
         self._emit("request.failed", moved, {"error": error})
         return moved
 
@@ -341,6 +356,23 @@ class OrchestrationService:
                     self._emit("request.expired", moved, {})
                     expired.append(moved)
         return expired
+
+    def authorize_action(
+        self, req_id: RequestId, category: StepCategory, target: str
+    ) -> ActionCheck:
+        """Check an action against the stored request and trace the verdict."""
+        req = self._get(req_id)
+        check = check_action(req, category, target)
+        payload: dict[str, object] = {
+            "category": str(category),
+            "target": target,
+            "step_index": check.step_index,
+        }
+        if check.allowed:
+            self._emit("action.allowed", req, payload)
+        else:
+            self._emit("action.denied", req, {**payload, "reason": str(check.reason)})
+        return check
 
     # -- contracts and decisions (delegated to KnowledgeService) ----------------
 
@@ -391,19 +423,6 @@ class OrchestrationService:
             raise UnknownService(req.to_service)
         return service.node
 
-    def _ack(self, req_id: RequestId, misuse: str) -> None:
-        try:
-            self._queue.ack(req_id)
-        except KeyError:
-            raise InvalidTransition(misuse) from None
-
-    def _release(self, req_id: RequestId) -> None:
-        """Ack a claim if held; completion and failure are always recordable."""
-        try:
-            self._queue.ack(req_id)
-        except KeyError:
-            pass
-
     def _emit(
         self,
         type_: str,
@@ -412,5 +431,5 @@ class OrchestrationService:
         usage: Usage | None = None,
     ) -> None:
         self._trace.append(
-            type_, (req.id, req.conversation_id), payload, req.updated_at, usage
+            type_, (req.id, req.conversation_id), payload, self._clock.now(), usage
         )

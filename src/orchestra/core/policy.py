@@ -6,6 +6,7 @@ import enum
 from dataclasses import dataclass
 
 from src.orchestra.core.types import (
+    OrchestraError,
     Policy,
     Request,
     RequestKind,
@@ -47,9 +48,12 @@ def needs_approval(kind: RequestKind) -> bool:
 
 
 def initial_status(kind: RequestKind, policy: Policy) -> RequestStatus:
-    if needs_approval(kind) and policy is Policy.APPROVED:
-        return RequestStatus.PLANNING
-    return RequestStatus.QUEUED
+    """Fail closed: unknown policies raise; unknown kinds need a plan."""
+    if policy is not Policy.AUTOMATIC and policy is not Policy.APPROVED:
+        raise OrchestraError("unknown_policy")
+    if kind in _READ_ONLY_KINDS or policy is Policy.AUTOMATIC:
+        return RequestStatus.QUEUED
+    return RequestStatus.PLANNING
 
 
 def check_action(req: Request, category: StepCategory, target: str) -> ActionCheck:

@@ -92,13 +92,14 @@ def test_price_cache_tokens() -> None:
 
 
 def test_price_rounds_to_six_decimals() -> None:
-    table = PriceTable(version="v", models={"m": ModelPrice(1.0, 0.0, 0.0)})
-    # 1 token * 1.0 / 1e6 = 1e-6; 1.5 tokens-equivalent via price 1.5 -> 1.5e-6
-    table2 = PriceTable(version="v", models={"m": ModelPrice(1.4, 0.0, 0.0)})
-    assert table.price(Usage(input_tokens=1, model="m")).cost_usd == 0.000001
-    assert table2.price(Usage(input_tokens=1, model="m")).cost_usd == 0.000001
-    table3 = PriceTable(version="v", models={"m": ModelPrice(1.6, 0.0, 0.0)})
-    assert table3.price(Usage(input_tokens=1, model="m")).cost_usd == 0.000002
+    # 1 token at $X per Mtok costs X * 1e-6, rounded to 6 decimals.
+    one = Usage(input_tokens=1, model="m")
+    exact = PriceTable(version="v", models={"m": ModelPrice(1.0, 0.0, 0.0)})
+    rounds_down = PriceTable(version="v", models={"m": ModelPrice(1.4, 0.0, 0.0)})
+    rounds_up = PriceTable(version="v", models={"m": ModelPrice(1.6, 0.0, 0.0)})
+    assert exact.price(one).cost_usd == 0.000001
+    assert rounds_down.price(one).cost_usd == 0.000001  # 1.4e-6
+    assert rounds_up.price(one).cost_usd == 0.000002  # 1.6e-6
 
 
 @pytest.mark.parametrize("billing", list(BillingMode))

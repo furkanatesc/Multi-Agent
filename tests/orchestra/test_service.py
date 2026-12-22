@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from typing import cast
 
 import pytest
 
@@ -18,6 +19,7 @@ from src.orchestra.adapters.memory import (
     SequentialIds,
 )
 from src.orchestra.core import (
+    ActionCheck,
     Budget,
     InvalidTransition,
     ModelPrice,
@@ -138,7 +140,7 @@ def test_duplicate_idempotency_key_returns_same_request_single_trace(
     env: Env,
 ) -> None:
     first = _submit(env)
-    second = _submit(env, kind=RequestKind.CHANGE)
+    second = _submit(env)
     assert second == first
     assert len(env.requests.list()) == 1
     assert [e.type for e in env.trace.list()] == ["request.submitted"]
@@ -393,6 +395,7 @@ def test_every_transition_is_traced_in_order(env: Env) -> None:
     events = env.trace.list(running.id)
     assert [e.type for e in events] == [
         "request.submitted",
+        "request.planning",
         "plan.attached",
         "approval.decided",
         "request.running",
@@ -433,3 +436,127 @@ def test_complete_persists_request_before_ledger(env: Env) -> None:
     env.svc._ledger = SpyLedger()
     env.svc.complete(running.id, "done", Usage(model="m"))
     assert seen == [_S.ANSWERED]
+
+
+def test_decide_unknown_verdict_fails_closed(env: Env) -> None:
+    req = _planned_change(env)
+    events_before = len(env.trace.list())
+    with pytest.raises(OrchestraError, match="unknown_verdict"):
+        env.svc.decide(req.id, cast(Verdict, "reject"))  # plain str, not the enum
+    assert env.requests.get(req.id) == req
+    assert env.requests.approvals_for(req.id) == []
+    assert len(env.trace.list()) == events_before
+
+
+def test_submit_to_service_with_str_policy_fails_closed(env: Env) -> None:
+    env.registry.upsert(
+        Service("c", node="n2", path="/c", policy=cast(Policy, "approved"))
+    )
+    with pytest.raises(OrchestraError, match="unknown_policy"):
+        _submit(env, RequestKind.CHANGE, to="c")
+    assert env.requests.list() == []
+
+
+def test_approve_budget_hold_with_str_policy_snapshot_fails_closed(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE)
+    held = replace(
+        req,
+        status=_S.AWAITING_APPROVAL,
+        reason="budget_exceeded",
+        policy_snapshot=cast(Policy, "approved"),
+    )
+    env.requests.update(held)
+    with pytest.raises(OrchestraError):
+        env.svc.decide(req.id, Verdict.APPROVE)
+    assert env.requests.get(req.id) == held
+
+
+@pytest.mark.parametrize("stage", ["queued", "planning", "awaiting"])
+def test_cancel_pending_request(env: Env, stage: str) -> None:
+    if stage == "queued":
+        req = _submit(env)
+    elif stage == "planning":
+        req = _submit(env, RequestKind.CHANGE)
+        env.svc.claim("n2")  # node holds the planning claim
+    else:
+        req = _planned_change(env)
+    cancelled = env.svc.cancel(req.id, operator="ops", note="not needed")
+    assert cancelled.status is _S.REJECTED and cancelled.reason == "cancelled"
+    [approval] = env.requests.approvals_for(req.id)
+    assert approval.verdict is Verdict.REJECT and approval.note == "not needed"
+    last = env.trace.list()[-1]
+    assert last.type == "request.cancelled" and last.payload["operator"] == "ops"
+    assert env.svc.claim("n2") is None  # claim released / stale entry skipped
+    if stage == "planning":
+        with pytest.raises(KeyError):
+            env.queue.ack(req.id)  # the planning claim was released
+
+
+def test_cancel_running_or_terminal_raises(env: Env) -> None:
+    running = _running_change(env)
+    with pytest.raises(InvalidTransition):
+        env.svc.cancel(running.id, operator="ops")
+    env.svc.complete(running.id, "done", Usage(model="m"))
+    with pytest.raises(InvalidTransition):
+        env.svc.cancel(running.id, operator="ops")
+    assert env.requests.approvals_for(running.id)[-1].verdict is Verdict.APPROVE
+
+
+def test_authorize_action_traces_allow_and_deny(env: Env) -> None:
+    running = _running_change(env)
+    allowed = env.svc.authorize_action(running.id, StepCategory.EDIT, "src/a.py")
+    assert allowed == ActionCheck(True, "", 0)
+    denied = env.svc.authorize_action(
+        running.id, StepCategory.RESTART, "systemctl restart b"
+    )
+    assert not denied.allowed and denied.step_index == 1
+    allow_ev, deny_ev = env.trace.list()[-2:]
+    assert allow_ev.type == "action.allowed"
+    assert allow_ev.payload == {
+        "category": "edit",
+        "target": "src/a.py",
+        "step_index": 0,
+    }
+    assert deny_ev.type == "action.denied"
+    assert deny_ev.payload == {
+        "category": "restart",
+        "target": "systemctl restart b",
+        "reason": "per_action_approval_required",
+        "step_index": 1,
+    }
+    assert env.requests.get(running.id) == running  # never mutates
+
+
+def test_authorize_action_uses_stored_request(env: Env) -> None:
+    running = _running_change(env)
+    env.svc.fail(running.id, "boom")  # caller still holds the RUNNING copy
+    check = env.svc.authorize_action(running.id, StepCategory.EDIT, "src/a.py")
+    assert not check.allowed and check.reason == "not_running"
+    assert env.trace.list()[-1].type == "action.denied"
+
+
+def test_idempotency_conflict_raises(env: Env) -> None:
+    first = _submit(env)
+    assert _submit(env) == first  # identical replay
+    with pytest.raises(OrchestraError, match="idempotency_conflict"):
+        _submit(env, kind=RequestKind.CHANGE)
+    with pytest.raises(OrchestraError, match="idempotency_conflict"):
+        _submit(env, to="a", frm="b")
+    assert len(env.requests.list()) == 1
+
+
+def test_budget_day_uses_utc_with_non_utc_clock() -> None:
+    env = _env(budgets={"b": Budget(daily_tokens=10)})
+    plus3 = timezone(timedelta(hours=3))
+    # 23:30 UTC on Jan 1 is 02:30 local on Jan 2.
+    env.clock._now = T0.replace(hour=23, minute=30).astimezone(plus3)
+    env.ledger.record("b", Usage(input_tokens=10), env.clock.now())
+    assert _submit(env).status is _S.REJECTED  # same UTC day as the ledger
+
+
+def test_claim_planning_is_traced(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE)
+    claimed = env.svc.claim("n2")
+    assert claimed == req
+    last = env.trace.list()[-1]
+    assert last.type == "request.planning" and last.payload == {"node": "n2"}

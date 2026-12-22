@@ -78,6 +78,7 @@ def test_contract_needs_operator_approval_even_when_all_parties_endorse(
         "contract.proposed",
         "contract.endorsed",
     ]
+    assert env.trace.list(c.id)[0].payload["parties"] == ("a", "b")  # immutable
 
 
 def test_approve_agrees_and_supersedes_previous_version(env: Env) -> None:
