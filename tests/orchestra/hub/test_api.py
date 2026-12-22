@@ -16,11 +16,14 @@ from src.orchestra.adapters.memory import FixedClock
 from src.orchestra.adapters.postgres.approvals import PgApprovals
 from src.orchestra.core.memory import MemoryKind
 from src.orchestra.core.types import (
+    Node,
     PlanStep,
     RequestKind,
+    Service,
     StepCategory,
     Usage,
 )
+from src.orchestra.hub.api import group_by_node
 from src.orchestra.hub.composition import Hub
 from tests.orchestra import T0
 from tests.orchestra.hub.api_support import (
@@ -158,7 +161,7 @@ def test_every_route_requires_token(tmp_path: Path) -> None:
         ("POST", "/contracts/c1/decision"),
         ("GET", "/decisions"),
         ("GET", "/usage"),
-        ("GET", "/memory/search?q=x"),
+        ("POST", "/memory/search"),
         ("GET", "/overview"),
     ]
     for method, path in calls:
@@ -469,9 +472,10 @@ def test_overview_counts(hub: Hub, client: TestClient, clock: FixedClock) -> Non
         {"from": "svc-a", "to": "svc-b", "count_24h": 2},
         {"from": "svc-a", "to": "svc-c", "count_24h": 1},
     ]
-    assert [(n["name"], [s["name"] for s in n["services"]]) for n in body["nodes"]] == [
-        ("node-1", ["svc-a", "svc-b", "svc-c"])
-    ]
+    assert [
+        (n["name"], n["status"], [s["name"] for s in n["services"]])
+        for n in body["nodes"]
+    ] == [("node-1", "registered", ["svc-a", "svc-b", "svc-c"])]
 
 
 @integration
@@ -506,36 +510,76 @@ def test_usage_by_service_and_pair(
 def test_memory_search_redacts_query(hub: Hub, client: TestClient) -> None:
     with hub.unit_of_work() as uow:
         uow.memory.ingest("svc-a", MemoryKind.DOC, "README.md", "randevu sistemi")
+        uow.memory.ingest("svc-a", MemoryKind.DECISION, "dec-1", "randevu kuralı")
 
-    resp = client.get(
-        f"{PREFIX}/memory/search",
-        headers=AUTH,
-        params={"q": "randevu 10000000146", "service": "svc-a", "k": 3},
+    url = f"{PREFIX}/memory/search"
+    query = "randevu 10000000146"
+    resp = client.post(
+        url, headers=AUTH, json={"q": query, "service": "svc-a", "kind": "doc"}
     )
     assert resp.status_code == 200
-    body = resp.json()
+    assert "10000000146" not in str(resp.request.url)  # body, not query string
     assert "10000000146" not in resp.text
+    body = resp.json()
     assert body["query"] == "randevu [TCKN]"
     assert [
         (h["service"], h["kind"], h["source_ref"], h["text"]) for h in body["hits"]
     ] == [("svc-a", "doc", "README.md", "randevu sistemi")]
     assert isinstance(body["hits"][0]["score"], float)
 
-    for k in (0, 21):
-        bad = client.get(
-            f"{PREFIX}/memory/search", headers=AUTH, params={"q": "x", "k": k}
-        )
-        assert bad.status_code == 422
+    unfiltered = client.post(url, headers=AUTH, json={"q": "randevu"}).json()
+    assert len(unfiltered["hits"]) == 2
+
+    # The query-string form is gone.
+    assert client.get(url, headers=AUTH, params={"q": query}).status_code == 405
+    for bad_body in (
+        {"q": "x", "k": 0},
+        {"q": "x", "k": 21},
+        {"q": "x", "kind": "secret"},
+        {"q": "x", "extra": 1},
+        {},
+    ):
+        bad = client.post(url, headers=AUTH, json=bad_body)
+        assert bad.status_code == 422, bad_body
+
+
+def test_overview_groups_services_of_unknown_nodes() -> None:
+    nodes = [Node(name="node-1", os="linux")]
+    services = [
+        Service(name="svc-a", node="node-1", path="/a"),
+        Service(name="svc-z", node="ghost", path="/z"),
+    ]
+    groups = group_by_node(nodes, services)
+    assert [
+        (g.name, g.status, g.os, g.billing, [s.name for s in g.services])
+        for g in groups
+    ] == [
+        ("node-1", "registered", "linux", "subscription", ["svc-a"]),
+        ("ghost", "unknown", None, None, ["svc-z"]),
+    ]
 
 
 # -- create_app wiring ----------------------------------------------------------------
 
 
-def test_create_app_without_orchestra_has_no_routes() -> None:
+def test_create_app_without_orchestra_has_no_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from src.api.main import create_app
 
+    monkeypatch.setenv("ORCHESTRA_ENABLED", "false")
     paths = {getattr(r, "path", "") for r in create_app().routes}
     assert not any(p.startswith(PREFIX) for p in paths)
+
+
+def test_developer_env_file_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.orchestra.hub.settings import HubSettings
+
+    (tmp_path / ".env").write_text("ORCHESTRA_ENABLED=true\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert HubSettings().ENABLED is False
 
 
 def test_create_app_refuses_bad_config(
@@ -545,9 +589,43 @@ def test_create_app_refuses_bad_config(
     from src.orchestra.hub.config import ConfigError
 
     monkeypatch.setenv("ORCHESTRA_ENABLED", "true")
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_NAME", OPERATOR)
     monkeypatch.setenv("ORCHESTRA_CONFIG_PATH", str(tmp_path / "missing.yaml"))
     monkeypatch.setattr(main, "get_engine", lambda: _NO_DB)
     with pytest.raises(ConfigError, match="missing.yaml"):
+        main.create_app()
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_create_app_refuses_blank_operator_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from src.api import main
+    from src.orchestra.hub.config import ConfigError
+
+    make_hub(_NO_DB, tmp_path, seed=False)  # writes a valid YAML
+    monkeypatch.setenv("ORCHESTRA_ENABLED", "true")
+    monkeypatch.setenv("ORCHESTRA_CONFIG_PATH", str(tmp_path / "orchestra.yaml"))
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_TOKEN", TOKEN)
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_NAME", value)
+    monkeypatch.setattr(main, "get_engine", lambda: _NO_DB)
+    with pytest.raises(ConfigError, match="ORCHESTRA_OPERATOR_NAME"):
+        main.create_app()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("ORCHESTRA_ENABLED", "maybe"), ("ORCHESTRA_SWEEP_SECONDS", "often")],
+)
+def test_create_app_refuses_malformed_env_var(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    """Fail closed even with the hub off; the message names the variable."""
+    from src.api import main
+    from src.orchestra.hub.config import ConfigError
+
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError, match=name):
         main.create_app()
 
 

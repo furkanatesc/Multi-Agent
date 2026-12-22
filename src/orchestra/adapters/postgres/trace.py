@@ -20,6 +20,9 @@ from src.orchestra.core.types import TraceEvent, Usage
 
 TRACE_CHANNEL = "orchestra_trace"
 _NOTIFY = text("SELECT pg_notify(:channel, :seq)")
+# Transaction-scoped advisory lock key serializing trace writers (see PgTrace).
+TRACE_APPEND_LOCK = 0x6F72_6368_7472  # "orchtr"
+_LOCK = text("SELECT pg_advisory_xact_lock(:key)")
 
 
 def event_from_row(r: TraceRow) -> TraceEvent:
@@ -35,7 +38,16 @@ def event_from_row(r: TraceRow) -> TraceEvent:
 
 
 class PgTrace:
-    """Never commits; listeners get the NOTIFY when the caller commits."""
+    """Never commits; listeners get the NOTIFY when the caller commits.
+
+    Commit order equals ``seq`` order: ``append`` first takes the
+    transaction-scoped advisory lock ``TRACE_APPEND_LOCK``, held until the
+    caller's unit of work commits or rolls back, so a second writer cannot
+    draw a seq until the first has committed. A reader polling ``since(last)``
+    therefore never sees a higher seq commit before a lower one, and never
+    skips an event. The cost: trace writers are serialized for the rest of
+    each unit of work (fine at pilot volume).
+    """
 
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -48,6 +60,7 @@ class PgTrace:
         ts: datetime,
         usage: Usage | None = None,
     ) -> TraceEvent:
+        self._s.execute(_LOCK, {"key": TRACE_APPEND_LOCK})
         row = TraceRow(
             ts=ts,
             type=type,

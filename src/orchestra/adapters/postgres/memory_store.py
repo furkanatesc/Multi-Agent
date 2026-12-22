@@ -86,7 +86,12 @@ class PgMemoryStore:
         return cast("CursorResult[Any]", result).rowcount
 
     def search(
-        self, vector: tuple[float, ...], *, k: int, service: ServiceName | None
+        self,
+        vector: tuple[float, ...],
+        *,
+        k: int,
+        service: ServiceName | None,
+        kind: MemoryKind | None = None,
     ) -> list[MemoryHit]:
         """pgvector stores float4 while the in-memory store computes in float64,
         so near-ties on real embeddings may order differently between them."""
@@ -100,6 +105,8 @@ class PgMemoryStore:
         stmt = select(MemoryRow, (1 - distance).label("score"))
         if service is not None:
             stmt = stmt.where(MemoryRow.service == service)
+        if kind is not None:
+            stmt = stmt.where(MemoryRow.kind == str(kind))
         # COLLATE "C" orders ties by code point, as Python's str comparison does.
         stmt = stmt.order_by(
             distance,

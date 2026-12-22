@@ -320,7 +320,12 @@ class InMemoryMemoryStore:
         return removed
 
     def search(
-        self, vector: tuple[float, ...], *, k: int, service: ServiceName | None
+        self,
+        vector: tuple[float, ...],
+        *,
+        k: int,
+        service: ServiceName | None,
+        kind: MemoryKind | None = None,
     ) -> list[MemoryHit]:
         if k < 1:
             raise ValueError("k must be >= 1")
@@ -330,6 +335,8 @@ class InMemoryMemoryStore:
         for rows in self._rows.values():
             for chunk, vec in rows:
                 if service is not None and chunk.service != service:
+                    continue
+                if kind is not None and chunk.kind != kind:
                     continue
                 vn = math.sqrt(sum(x * x for x in vec))
                 dot = sum(a * b for a, b in zip(vector, vec, strict=True))

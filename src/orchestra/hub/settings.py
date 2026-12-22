@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.orchestra.hub.config import ConfigError
 
 
 class HubSettings(BaseSettings):
@@ -29,3 +31,26 @@ class HubSettings(BaseSettings):
     EMBED_DIM: int = 384
     WS_POLL_SECONDS: float = 1.0
     SWEEP_SECONDS: float = 30.0
+
+
+def startup_settings() -> HubSettings:
+    """Read ``ORCHESTRA_*`` for app startup; ConfigError if the hub must not start.
+
+    Fail closed even when the hub is off: a malformed variable (for example
+    ``ORCHESTRA_ENABLED=maybe``) stops the process, and the message names it.
+    An enabled hub also needs a non-blank ``ORCHESTRA_OPERATOR_NAME``, since
+    every approval records it.
+    """
+    try:
+        settings = HubSettings()
+    except ValidationError as exc:
+        details = "; ".join(
+            f"ORCHESTRA_{'.'.join(str(p) for p in e['loc'])}: {e['msg']}"
+            for e in exc.errors()
+        )
+        raise ConfigError(details) from exc
+    if settings.ENABLED and not settings.OPERATOR_NAME.strip():
+        raise ConfigError(
+            "ORCHESTRA_OPERATOR_NAME is blank; approvals must name an operator"
+        )
+    return settings

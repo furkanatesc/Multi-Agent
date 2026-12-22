@@ -28,8 +28,10 @@ from starlette.responses import JSONResponse, Response
 
 from src.orchestra.core.types import (
     MemoryScope,
+    Node,
     OrchestraError,
     RequestStatus,
+    Service,
     UnknownService,
 )
 from src.orchestra.hub.auth import ApiError, make_require_operator
@@ -43,6 +45,7 @@ from src.orchestra.hub.schemas import (
     DecisionOut,
     EdgeOut,
     MemoryHitOut,
+    MemorySearchIn,
     MemorySearchOut,
     NodeOut,
     NodeServicesOut,
@@ -88,6 +91,37 @@ class _OrchestraRoute(APIRoute):
                 return _error_response(exc)
 
         return handle
+
+
+def group_by_node(nodes: list[Node], services: list[Service]) -> list[NodeServicesOut]:
+    """Registered nodes by name, then nodes only services name (``unknown``),
+    so no service ever drops out of the overview."""
+    known = {n.name for n in nodes}
+    groups = [
+        NodeServicesOut(
+            name=n.name,
+            status="registered",
+            os=n.os,
+            billing=str(n.billing),
+            last_heartbeat=n.last_heartbeat,
+            services=[ServiceOut.from_service(s) for s in services if s.node == n.name],
+        )
+        for n in sorted(nodes, key=lambda n: n.name)
+    ]
+    for name in sorted({s.node for s in services} - known):
+        groups.append(
+            NodeServicesOut(
+                name=name,
+                status="unknown",
+                os=None,
+                billing=None,
+                last_heartbeat=None,
+                services=[
+                    ServiceOut.from_service(s) for s in services if s.node == name
+                ],
+            )
+        )
+    return groups
 
 
 def build_orchestra_router(hub: Hub) -> APIRouter:
@@ -250,16 +284,14 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
             ],
         )
 
-    @api.get("/memory/search", response_model=MemorySearchOut)
-    def memory_search(
-        q: str,
-        service: str | None = None,
-        k: Annotated[int, Query(ge=1, le=20)] = 5,
-    ) -> MemorySearchOut:
+    @api.post("/memory/search", response_model=MemorySearchOut)
+    def memory_search(body: MemorySearchIn) -> MemorySearchOut:
         with hub.unit_of_work() as uow:
-            hits = uow.memory.search(q, service=service, k=k)
+            hits = uow.memory.search(
+                body.q, service=body.service, kind=body.kind, k=body.k
+            )
         return MemorySearchOut(
-            query=hub.redactor.redact(q).text,
+            query=hub.redactor.redact(body.q).text,
             hits=[MemoryHitOut.from_hit(h) for h in hits],
         )
 
@@ -286,15 +318,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
                 )
                 for e in edges
             ],
-            nodes=[
-                NodeServicesOut(
-                    **NodeOut.from_node(n).model_dump(),
-                    services=[
-                        ServiceOut.from_service(s) for s in services if s.node == n.name
-                    ],
-                )
-                for n in nodes
-            ],
+            nodes=group_by_node(nodes, services),
         )
 
     # -- stream (authenticates with its first frame, not the header) -----------------

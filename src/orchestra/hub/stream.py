@@ -8,6 +8,9 @@ Protocol:
    closed with 4503 (the WebSocket form of HTTP 503).
 2. Then ``{"type": "subscribe", "after_seq": <int>}`` (-1, the default, means
    from the first event); a malformed frame closes with 4400.
+
+A binary, non-JSON or wrongly shaped frame closes with 4401 before auth and
+4400 after it; it is logged once at info level, never with its content.
 3. The server sends ``{"type": "event", ...TraceEventOut}`` for every event
    with ``seq > after_seq``, oldest first, polling every ``WS_POLL_SECONDS``
    (R4: no LISTEN, so hub processes stay stateless). A client that reconnects
@@ -17,7 +20,8 @@ Protocol:
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import json
+from typing import Any, Literal
 
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -35,22 +39,45 @@ CLOSE_TOKEN_NOT_CONFIGURED = 4503
 BATCH = 500
 
 
+class _BadFrame(Exception):  # noqa: N818
+    """A frame that is not one JSON text message of the expected shape."""
+
+
 async def _receive_frame(websocket: WebSocket, timeout: float | None) -> Any:
-    return await asyncio.wait_for(websocket.receive_json(), timeout)
+    """The next text frame parsed as JSON; _BadFrame for anything else.
+
+    WebSocketDisconnect on a disconnect, TimeoutError after `timeout`.
+    """
+    message = await asyncio.wait_for(websocket.receive(), timeout)
+    if message["type"] == "websocket.disconnect":
+        raise WebSocketDisconnect(message.get("code", 1000))
+    text = message.get("text")
+    if not isinstance(text, str):
+        raise _BadFrame
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise _BadFrame from exc
+
+
+async def _reject(
+    websocket: WebSocket, code: int, stage: Literal["auth", "subscribe"]
+) -> None:
+    logger.info("orchestra.stream_rejected", stage=stage, code=code)
+    await websocket.close(code=code)
 
 
 async def _authenticate(websocket: WebSocket, hub: Hub) -> bool:
     if not token_configured(hub.settings):
-        await websocket.close(code=CLOSE_TOKEN_NOT_CONFIGURED)
+        await _reject(websocket, CLOSE_TOKEN_NOT_CONFIGURED, "auth")
         return False
     try:
-        frame = AuthFrame.model_validate(
-            await _receive_frame(websocket, AUTH_TIMEOUT_SECONDS)
-        )
-    except (TimeoutError, ValidationError, ValueError):
+        raw = await _receive_frame(websocket, AUTH_TIMEOUT_SECONDS)
+        frame: AuthFrame | None = AuthFrame.model_validate(raw)
+    except (TimeoutError, _BadFrame, ValidationError):
         frame = None
     if frame is None or not token_matches(hub.settings, frame.token):
-        await websocket.close(code=CLOSE_UNAUTHORIZED)
+        await _reject(websocket, CLOSE_UNAUTHORIZED, "auth")
         return False
     return True
 
@@ -78,11 +105,10 @@ async def serve_stream(websocket: WebSocket, hub: Hub) -> None:
         if not await _authenticate(websocket, hub):
             return
         try:
-            subscribe = SubscribeFrame.model_validate(
-                await _receive_frame(websocket, None)
-            )
-        except (ValidationError, ValueError):
-            await websocket.close(code=CLOSE_BAD_FRAME)
+            raw = await _receive_frame(websocket, None)
+            subscribe = SubscribeFrame.model_validate(raw)
+        except (_BadFrame, ValidationError):
+            await _reject(websocket, CLOSE_BAD_FRAME, "subscribe")
             return
         last = subscribe.after_seq
         while True:

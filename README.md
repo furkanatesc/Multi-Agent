@@ -21,6 +21,11 @@ process. It is off unless `ORCHESTRA_ENABLED=true`.
 5. `uvicorn src.api.main:app` — the operator and dashboard API is under
    `/api/orchestra`, the trace stream at `/api/orchestra/stream`.
 
+Startup fails closed: a malformed `ORCHESTRA_*` variable (for example
+`ORCHESTRA_ENABLED=maybe`) stops the API process even with the hub off, and an
+enabled hub refuses to start with a blank `ORCHESTRA_OPERATOR_NAME` or an
+invalid `orchestra.yaml`. The error names the variable or field.
+
 Tests: the Orchestra Postgres tests run only when `ORCHESTRA_TEST_DATABASE_URL`
 points at a **disposable** database — the test harness truncates its
 `orchestra_*` tables and downgrades its migrations. Without it they skip.

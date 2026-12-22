@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 
 import psycopg
@@ -84,3 +85,41 @@ def test_trace_append_notifies(pg_committing_engine: Engine) -> None:
     assert [(n.channel, n.payload) for n in got] == [
         ("orchestra_trace", str(event.seq))
     ]
+
+
+@pytest.mark.integration
+def test_trace_commit_order_is_seq_order(pg_committing_engine: Engine) -> None:
+    """A later writer cannot commit a higher seq while an earlier one is open,
+    so a poller resuming from the last seq it saw never skips an event."""
+    from src.orchestra.adapters.postgres.trace import PgTrace
+
+    with Session(pg_committing_engine) as reader:
+        start = max((e.seq for e in PgTrace(reader).list()), default=-1)
+    b_seq: list[int] = []
+
+    def writer_b() -> None:
+        with Session(pg_committing_engine) as s:
+            b_seq.append(PgTrace(s).append("b", ("r1",), {}, T0).seq)
+            s.commit()
+
+    with Session(pg_committing_engine) as a:
+        a_event = PgTrace(a).append("a", ("r1",), {}, T0)  # A stays open
+        worker = threading.Thread(target=writer_b)
+        worker.start()
+        worker.join(timeout=0.5)
+        assert worker.is_alive(), "B committed while A was still open"
+        with Session(pg_committing_engine) as poller:
+            assert PgTrace(poller).since(start) == []  # nothing committed yet
+        a.commit()
+
+    with Session(pg_committing_engine) as poller:
+        first = PgTrace(poller).since(start)  # read right after A's commit
+    assert first[0].seq == a_event.seq
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    with Session(pg_committing_engine) as poller:
+        after = PgTrace(poller).since(first[-1].seq)
+        both = PgTrace(poller).since(start)
+    assert [e.type for e in both] == ["a", "b"]
+    assert b_seq[0] > a_event.seq
+    assert [e.seq for e in first + after] == [e.seq for e in both]

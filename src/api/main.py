@@ -12,7 +12,9 @@ stub graph so the dashboard is demoable without API keys or Docker.
 Orchestra hub (P1): only with ``ORCHESTRA_ENABLED=true`` does
 :func:`create_app` build the hub on ``DATABASE_URL``, seed it, mount the
 operator/dashboard API at ``/api/orchestra`` and run the sweeper every
-``ORCHESTRA_SWEEP_SECONDS`` for the app's lifetime. A bad ``orchestra.yaml``
+``ORCHESTRA_SWEEP_SECONDS`` for the app's lifetime. A bad ``orchestra.yaml``,
+a blank ``ORCHESTRA_OPERATOR_NAME`` (when enabled) or any malformed
+``ORCHESTRA_*`` variable (even when disabled, e.g. ``ORCHESTRA_ENABLED=maybe``)
 raises ``ConfigError`` here, so the process does not start.
 """
 
@@ -39,7 +41,7 @@ from src.observability import metrics
 from src.observability.langsmith_tracer import configure_tracing, is_tracing_enabled
 from src.orchestra.hub.api import build_orchestra_router
 from src.orchestra.hub.composition import Hub, build_hub
-from src.orchestra.hub.settings import HubSettings
+from src.orchestra.hub.settings import startup_settings
 from src.orchestrator.demo import build_demo_graph
 from src.orchestrator.graph import build_graph
 from src.orchestrator.state import UserRequest, create_initial_state
@@ -87,7 +89,7 @@ def _orchestra_lifespan(
 
 def _build_orchestra() -> Optional[Hub]:
     """The seeded hub when ``ORCHESTRA_ENABLED``; ConfigError if it must not start."""
-    hub_settings = HubSettings()
+    hub_settings = startup_settings()
     if not hub_settings.ENABLED:
         return None
     hub = build_hub(hub_settings, get_engine())

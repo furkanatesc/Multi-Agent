@@ -137,6 +137,14 @@ def test_search_filters_by_service_and_orders_by_score() -> None:
     assert len(rig.svc.search("kedi", k=1)) == 1
 
 
+def test_search_filters_by_kind() -> None:
+    rig = Rig()
+    rig.svc.ingest("alpha", MemoryKind.DOC, "d1", "kedi")
+    rig.svc.ingest("alpha", MemoryKind.DECISION, "x1", "kedi")
+    hits = rig.svc.search("kedi", kind=MemoryKind.DECISION)
+    assert [h.chunk.source_ref for h in hits] == ["x1"]
+
+
 def test_search_redacts_query() -> None:
     rig = Rig()
     rig.svc.ingest("alpha", MemoryKind.DOC, "d1", "hasta [TCKN] geldi")

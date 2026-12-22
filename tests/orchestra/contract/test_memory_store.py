@@ -93,6 +93,20 @@ def test_search_service_filter(adapters: Adapters) -> None:
     assert store.search(_vec(e0=1), k=5, service="svc-x") == []
 
 
+def test_search_kind_filter(adapters: Adapters) -> None:
+    store = adapters.memory
+    (doc, reply) = _put(
+        store,
+        (_chunk("svc-a", MemoryKind.DOC, "s1", 0), _vec(e0=1)),
+        (_chunk("svc-a", MemoryKind.REPLY, "s2", 0), _vec(e0=1)),
+    )
+    hits = store.search(_vec(e0=1), k=5, service=None, kind=MemoryKind.REPLY)
+    assert [h.chunk for h in hits] == [reply]
+    hits = store.search(_vec(e0=1), k=5, service="svc-a", kind=MemoryKind.DOC)
+    assert [h.chunk for h in hits] == [doc]
+    assert store.search(_vec(e0=1), k=5, service=None, kind=MemoryKind.DECISION) == []
+
+
 def test_search_tie_order(adapters: Adapters) -> None:
     store = adapters.memory
     doc, reply = MemoryKind.DOC, MemoryKind.REPLY

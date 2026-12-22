@@ -78,10 +78,15 @@ class MemoryStore(Protocol):
         ...
 
     def search(
-        self, vector: tuple[float, ...], *, k: int, service: ServiceName | None
+        self,
+        vector: tuple[float, ...],
+        *,
+        k: int,
+        service: ServiceName | None,
+        kind: MemoryKind | None = None,
     ) -> list[MemoryHit]:
         """Top-k by descending cosine score; ties by (service, kind, source_ref,
-        chunk_index) ascending."""
+        chunk_index) ascending. `service` and `kind` filter when given."""
         ...
 
     def delete_service(self, service: ServiceName) -> int:
@@ -246,9 +251,14 @@ class MemoryService:
         return removed
 
     def search(
-        self, query: str, *, service: ServiceName | None = None, k: int = 5
+        self,
+        query: str,
+        *,
+        service: ServiceName | None = None,
+        kind: MemoryKind | None = None,
+        k: int = 5,
     ) -> list[MemoryHit]:
         if k < 1:
             raise ValueError("k must be >= 1")
         vector = self._embedder.embed([self._redactor.redact(query).text])[0]
-        return self._store.search(vector, k=k, service=service)
+        return self._store.search(vector, k=k, service=service, kind=kind)

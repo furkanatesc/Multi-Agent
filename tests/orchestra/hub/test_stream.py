@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine
@@ -29,13 +31,51 @@ def _append(hub: Hub, n: int) -> list[int]:
         ]
 
 
-def _close_code(client: TestClient, *frames: dict[str, Any]) -> int:
+_AUTH = {"type": "auth", "token": TOKEN}
+# Not one JSON object text frame of the expected shape.
+_BAD_FRAMES: list[tuple[str, Any]] = [
+    ("bytes", b'{"type": "auth"}'),
+    ("text", "not json"),
+    ("json", {"type": "auth"}),
+    ("json", []),
+]
+
+
+def _send(ws: Any, frame: Any) -> None:
+    if isinstance(frame, tuple):
+        kind, data = frame
+        if kind == "bytes":
+            ws.send_bytes(data)
+        elif kind == "text":
+            ws.send_text(data)
+        else:
+            ws.send_json(data)
+    else:
+        ws.send_json(frame)
+
+
+def _close_code(client: TestClient, *frames: Any) -> int:
     with client.websocket_connect(_URL) as ws:
         for frame in frames:
-            ws.send_json(frame)
+            _send(ws, frame)
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     return closed.value.code
+
+
+def _nothing_within(ws: Any, seconds: float) -> bool:
+    """True if the server sends no frame within `seconds` (TestClient internals:
+    its receive has no timeout)."""
+
+    async def receive() -> object:
+        with anyio.fail_after(seconds):
+            return await ws._send_rx.receive()
+
+    try:
+        ws.portal.call(receive)
+    except TimeoutError:
+        return True
+    return False
 
 
 # -- auth (no database: auth fails before any query) ------------------------------
@@ -46,6 +86,21 @@ def test_ws_rejects_bad_auth_frames(tmp_path: Path) -> None:
     assert _close_code(client, {"type": "auth", "token": "wrong"}) == 4401
     assert _close_code(client, {"type": "subscribe", "after_seq": 0}) == 4401
     assert _close_code(client, {"type": "auth", "token": TOKEN, "x": 1}) == 4401
+
+
+@pytest.mark.parametrize("frame", _BAD_FRAMES, ids=[k for k, _ in _BAD_FRAMES])
+def test_ws_malformed_frames_close_cleanly(
+    tmp_path: Path, frame: tuple[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """4401 before auth, 4400 after; no error escapes or is logged."""
+    caplog.set_level(logging.INFO)
+    client = make_client(make_hub(_NO_DB, tmp_path, seed=False))
+    assert _close_code(client, frame) == 4401
+    assert _close_code(client, _AUTH, frame) == 4400
+    assert "orchestra.stream_failed" not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert "not json" not in caplog.text
+    assert caplog.text.count("orchestra.stream_rejected") == 2
 
 
 def test_ws_auth_timeout_closes_4401(
@@ -111,5 +166,6 @@ def test_ws_resume_after_seq_no_gap_no_dup(
 
         (fourth,) = _append(hub, 1)
         assert ws.receive_json()["seq"] == fourth
-        (fifth,) = _append(hub, 1)  # nothing arrives between fourth and fifth
+        assert _nothing_within(ws, 0.3)  # several polls: no duplicate of fourth
+        (fifth,) = _append(hub, 1)
         assert ws.receive_json()["seq"] == fifth

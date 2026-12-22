@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.orchestra.core.memory import MemoryHit
+from src.orchestra.core.memory import MemoryHit, MemoryKind
 from src.orchestra.core.types import (
     Approval,
     Contract,
@@ -65,6 +65,16 @@ class CancelIn(_In):
 class ContractDecisionIn(_In):
     verdict: Verdict
     note: str = ""
+
+
+class MemorySearchIn(_In):
+    """A body, not a query string, so the raw query (it may hold patient data)
+    never lands in access logs, proxies or browser history."""
+
+    q: str
+    service: str | None = None
+    kind: MemoryKind | None = None
+    k: int = Field(default=5, ge=1, le=20)
 
 
 # -- WebSocket frames -----------------------------------------------------------
@@ -380,7 +390,15 @@ class EdgeOut(_Out):
     count_24h: int
 
 
-class NodeServicesOut(NodeOut):
+class NodeServicesOut(_Out):
+    """``status`` is ``unknown`` for a node that services name but that is not
+    registered; its ``os`` and ``billing`` are then null."""
+
+    name: str
+    status: Literal["registered", "unknown"]
+    os: str | None
+    billing: str | None
+    last_heartbeat: datetime | None
     services: list[ServiceOut]
 
 
