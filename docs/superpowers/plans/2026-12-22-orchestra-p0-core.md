@@ -111,7 +111,7 @@ tests/orchestra/test_contracts.py
 - `ALLOWED: Mapping[RequestStatus, frozenset[RequestStatus]]`, exactly:
   - `QUEUED → {RUNNING, REJECTED, EXPIRED}`
   - `PLANNING → {AWAITING_APPROVAL, FAILED, REJECTED}`
-  - `AWAITING_APPROVAL → {QUEUED, REJECTED, EXPIRED}`
+  - `AWAITING_APPROVAL → {QUEUED, PLANNING, REJECTED, EXPIRED}` (`PLANNING` releases a budget-held change into the normal approved path)
   - `RUNNING → {ANSWERED, DELIVERED, FAILED, AWAITING_APPROVAL}` (`AWAITING_APPROVAL` is for a per-action approval mid-run)
   - `ANSWERED`, `DELIVERED`, `REJECTED`, `FAILED`, `EXPIRED` → `{}` (terminal)
 - `TERMINAL: frozenset[RequestStatus]` (the five terminal states).
@@ -184,7 +184,7 @@ Build requests in tests with a local helper `make_request(**overrides) -> Reques
   - `test_trace_seq_monotonic_from_zero_and_filter_by_subject`: seqs `[0, 1, 2]`. `list("r1")` returns only events whose `subject_ids` contain `"r1"`.
   - `test_requests_by_idempotency_key_and_update_missing_raises`.
   - `test_usage_ledger_sums_per_service_per_day`: two records on the same UTC day are summed; a record the next day is separate.
-  - `test_adapters_satisfy_protocols`: mypy-checked assignments, e.g. `c: Clock = FixedClock(T0)`, for every adapter/port pair. The test body only constructs them.
+  - `test_adapters_satisfy_protocols`: every Protocol in `ports.py` is `@runtime_checkable`. For every adapter/port pair, assert `isinstance(adapter, Port)`. mypy only checks `src/`, so the runtime check is the real assertion.
   - `test_sequential_ids`: `new_id("req")` returns `"req-1"`, then `"req-2"`.
 - [ ] **Step 2: Run** `pytest tests/orchestra/test_memory_adapters.py -v`. Expected: FAIL (ImportError).
 - [ ] **Step 3: Implement** `ports.py` and `adapters/memory.py`.
@@ -276,16 +276,17 @@ Build requests in tests with a local helper `make_request(**overrides) -> Reques
     3. `depth = parent.depth + 1` if `parent_id` is set (an unknown parent raises `OrchestraError("unknown_parent")`), else 0. `conversation_id` is the parent's, else a new `ids.new_id("conv")`.
     4. The status is `initial_status(kind, target.policy)`, with `policy_snapshot=target.policy` and `deadline = now + APPROVAL_TTL`.
     5. If `depth > MAX_CHAIN_DEPTH`, the status is `REJECTED` with reason `"chain_depth_exceeded"`.
-    6. Budget: `spent = ledger.total_for_day(to_service, today)`. If `check_budget(...)` is over, apply `over_budget_status(kind)`. `AWAITING_APPROVAL` reason `"budget_exceeded"` (and `ApprovalChannel.notify_pending`); `REJECTED` reason `"budget_exceeded"`.
+    6. Budget (skipped if already `REJECTED`): `today = clock.now().date()` (UTC). The billing mode is `registry.get_node(target.node).billing`, or `BillingMode.SUBSCRIPTION` if the node is unregistered. The budget is `budgets.get(to_service, Budget())`. `spent = ledger.total_for_day(to_service, today)`. If `check_budget(...)` is over, apply `over_budget_status(kind)`. `AWAITING_APPROVAL` reason `"budget_exceeded"` (and `ApprovalChannel.notify_pending`); `REJECTED` reason `"budget_exceeded"`.
     7. Persist; trace `"request.submitted"` with payload `{kind, from, to, status, depth}`. If `QUEUED`, `queue.enqueue(id, target.node)`. If `PLANNING`, `queue.enqueue(id, target.node)` too (the node runs the read-only planning step).
-  - `attach_plan(self, req_id: RequestId, steps: Sequence[PlanStep], risk_notes: str) -> Request`: requires status `PLANNING`, else `InvalidTransition`. Creates the `Plan`, transitions to `AWAITING_APPROVAL`, calls `notify_pending`, traces `"plan.attached"`.
+  - `attach_plan(self, req_id: RequestId, steps: Sequence[PlanStep], risk_notes: str) -> Request`: requires status `PLANNING`, else `InvalidTransition`. Creates the `Plan`, transitions to `AWAITING_APPROVAL`, resets `deadline = now + APPROVAL_TTL`, calls `notify_pending`, traces `"plan.attached"`.
   - `decide(self, req_id: RequestId, verdict: Verdict, note: str = "", step_index: int | None = None) -> Request`:
-    - `step_index is None` decides the plan, or a budget hold when `plan is None` and the reason is `"budget_exceeded"`. `APPROVE` moves `AWAITING_APPROVAL` to `QUEUED` (enqueue); `REJECT` moves it to `REJECTED`.
+    - `step_index is None` decides the plan. `APPROVE` moves `AWAITING_APPROVAL` to `QUEUED` (enqueue); `REJECT` moves it to `REJECTED`.
+    - A budget hold has `plan is None` and reason `"budget_exceeded"`. Its `APPROVE` moves it to `initial_status(kind, policy_snapshot)`, so an approved-mode change still goes through `PLANNING` and never runs without a plan, then enqueues.
     - `step_index` set is a per-action approval for a request in `AWAITING_APPROVAL` mid-run. `APPROVE` adds the index to `approved_actions` and moves to `QUEUED`; `REJECT` moves to `REJECTED`.
     - Records an `Approval` and traces `"approval.decided"`.
     - A request whose deadline has passed is first expired (via `expire_overdue`), and the decision then raises `InvalidTransition`.
   - `claim(self, node: NodeName) -> Request | None`: `queue.claim`, then the request moves `QUEUED`→`RUNNING` (traced `"request.running"`). A claimed `PLANNING` request is returned as-is; it stays `PLANNING` while the node plans.
-  - `request_action_approval(self, req_id: RequestId, step_index: int) -> Request`: `RUNNING`→`AWAITING_APPROVAL`, reason `f"action:{step_index}"`, `notify_pending`, trace `"approval.requested"`.
+  - `request_action_approval(self, req_id: RequestId, step_index: int) -> Request`: `RUNNING`→`AWAITING_APPROVAL`, reason `f"action:{step_index}"`, resets `deadline = now + APPROVAL_TTL`, `notify_pending`, trace `"approval.requested"`.
   - `complete(self, req_id: RequestId, body: str, usage: Usage, delivered_ref: str = "") -> Reply`: prices the usage, records it in the ledger under `to_service`, and transitions `RUNNING` to `DELIVERED` if `delivered_ref` is set, else to `ANSWERED`. Stores the `Reply`, `queue.ack`, and traces `"request.completed"` with `usage`.
   - `fail(self, req_id: RequestId, error: str) -> Request`: `RUNNING|PLANNING`→`FAILED`, reason set, traced `"request.failed"`.
   - `expire_overdue(self) -> list[Request]`: every `QUEUED`/`AWAITING_APPROVAL` request with `deadline < now` becomes `EXPIRED` (traced `"request.expired"`).
@@ -302,7 +303,7 @@ Build requests in tests with a local helper `make_request(**overrides) -> Reques
   - `test_double_approve_raises`: Review Focus 5.
   - `test_per_action_approval_round_trip`: running request → `request_action_approval(id, 0)`, status `AWAITING_APPROVAL`, then `decide(APPROVE, step_index=0)` gives `QUEUED` with `0 in approved_actions`.
   - `test_complete_prices_usage_records_ledger_and_delivered_ref`: with a price table for `"m"`, `reply.usage.cost_usd > 0`, `ledger.total_for_day("b", today)` equals the priced usage, and status `DELIVERED` when `delivered_ref="orch/req-1"`.
-  - `test_budget_over_rejects_ask_and_holds_change`: subscription node, `daily_tokens=10`, ledger pre-filled with 10 tokens. `ASK` gives `REJECTED` (`"budget_exceeded"`); `CHANGE` gives `AWAITING_APPROVAL` (`"budget_exceeded"`, `plan is None`); `decide(APPROVE)` on it gives `QUEUED`.
+  - `test_budget_over_rejects_ask_and_holds_change`: subscription node, `daily_tokens=10`, ledger pre-filled with 10 tokens for `b`. `ASK` to `b` gives `REJECTED` (`"budget_exceeded"`). `CHANGE` to `b` gives `AWAITING_APPROVAL` (`"budget_exceeded"`, `plan is None`). `decide(APPROVE)` on it gives `PLANNING`, because `b` is approved-mode, never `QUEUED` without a plan.
   - `test_every_transition_is_traced_in_order`: the event types for one change flow equal `["request.submitted","plan.attached","approval.decided","request.running","request.completed"]`.
 - [ ] **Step 2: Run** `pytest tests/orchestra/test_service.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement** `service.py`.
