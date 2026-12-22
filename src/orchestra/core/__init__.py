@@ -53,6 +53,14 @@ from src.orchestra.core.types import (
     Usage,
     Verdict,
 )
+from src.orchestra.core.usage import (
+    Budget,
+    BudgetCheck,
+    ModelPrice,
+    PriceTable,
+    check_budget,
+    over_budget_status,
+)
 
 __all__ = [
     "ALLOWED",
@@ -62,6 +70,8 @@ __all__ = [
     "ApprovalChannel",
     "ApprovalSubject",
     "BillingMode",
+    "Budget",
+    "BudgetCheck",
     "Clock",
     "Contract",
     "ContractStatus",
@@ -74,6 +84,7 @@ __all__ = [
     "MAX_CHAIN_DEPTH",
     "MemoryScope",
     "MessageQueue",
+    "ModelPrice",
     "Node",
     "NodeName",
     "OrchestraError",
@@ -82,6 +93,7 @@ __all__ = [
     "PlanRequired",
     "PlanStep",
     "Policy",
+    "PriceTable",
     "Reply",
     "Request",
     "RequestId",
@@ -101,7 +113,9 @@ __all__ = [
     "Verdict",
     "WORKTREE_TTL",
     "check_action",
+    "check_budget",
     "initial_status",
     "needs_approval",
+    "over_budget_status",
     "transition",
 ]
