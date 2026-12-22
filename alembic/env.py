@@ -29,7 +29,8 @@ from src.orchestra.adapters.postgres import models as _orchestra_models  # noqa:
 config = context.config
 
 # Inject the runtime URL (overrides the empty value in alembic.ini).
-config.set_main_option("sqlalchemy.url", to_sqlalchemy_url(settings.DATABASE_URL))
+if not config.get_main_option("sqlalchemy.url"):
+    config.set_main_option("sqlalchemy.url", to_sqlalchemy_url(settings.DATABASE_URL))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

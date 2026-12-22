@@ -1,7 +1,13 @@
-"""Postgres fixtures for Orchestra integration tests (skip when unreachable)."""
+"""Postgres fixtures for Orchestra integration tests.
+
+WARNING: the target database is DESTROYED by these fixtures/tests (migrations are
+downgraded, orchestra_* tables truncated). They therefore read ONLY the explicit
+opt-in env var ``ORCHESTRA_TEST_DATABASE_URL`` and never ``settings.DATABASE_URL``.
+"""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -11,30 +17,44 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from alembic import command
-from src.core.config import settings
 from src.db.session import to_sqlalchemy_url
 
-ROOT = Path(__file__).resolve().parents[2]
+ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
+_ENV = "ORCHESTRA_TEST_DATABASE_URL"
+_SKIP_UNSET = f"set {_ENV} to a disposable database"
+_unreachable: str | None = None  # cached so later tests skip instantly
+
+
+def _test_url() -> str:
+    url = os.environ.get(_ENV, "")
+    if not url:
+        pytest.skip(_SKIP_UNSET)
+    return to_sqlalchemy_url(url)
 
 
 @pytest.fixture(scope="session")
 def alembic_config() -> Config:
-    cfg = Config(str(ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(ROOT / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", to_sqlalchemy_url(settings.DATABASE_URL))
+    cfg = Config()  # no ini file: env.py must not call fileConfig under pytest
+    cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    cfg.set_main_option("sqlalchemy.url", _test_url())
     return cfg
 
 
 @pytest.fixture(scope="session")
 def pg_engine(alembic_config: Config) -> Iterator[Engine]:
-    """Engine on a migrated DB; skips the test when Postgres is unreachable."""
-    engine = create_engine(to_sqlalchemy_url(settings.DATABASE_URL))
+    """Engine on a migrated DB; skips when not opted in or unreachable."""
+    global _unreachable
+    url = _test_url()
+    if _unreachable is not None:
+        pytest.skip(_unreachable)
+    engine = create_engine(url, connect_args={"connect_timeout": 3})
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except Exception as exc:  # environment dependent
         engine.dispose()
-        pytest.skip(f"PostgreSQL not available for integration test: {exc}")
+        _unreachable = f"PostgreSQL not available for integration test: {exc}"
+        pytest.skip(_unreachable)
     command.upgrade(alembic_config, "head")
     yield engine
     engine.dispose()

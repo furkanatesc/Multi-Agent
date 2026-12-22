@@ -56,12 +56,31 @@ def test_upgrade_downgrade_upgrade(pg_engine: Engine, alembic_config: Config) ->
 
 
 def test_trace_seq_starts_at_zero(pg_engine: Engine) -> None:
-    with pg_engine.begin() as conn:
-        seq = conn.scalar(
+    with pg_engine.connect() as conn:
+        row = conn.execute(
             text(
-                "INSERT INTO orchestra_trace (ts, type, subject_ids, payload, "
-                "schema_version) VALUES (now(), 't', '[]', '{}', 1) RETURNING seq"
+                "SELECT s.seqstart, s.seqmin FROM pg_sequence s "
+                "WHERE s.seqrelid = pg_get_serial_sequence("
+                "'orchestra_trace', 'seq')::regclass"
             )
+        ).one()
+    assert (row.seqstart, row.seqmin) == (0, 0)
+
+
+def test_models_match_migration(pg_engine: Engine) -> None:
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from src.db.models import Base
+    from src.orchestra.adapters.postgres import models  # noqa: F401
+
+    def only_orchestra(obj: object, name: str | None, type_: str, *_: object) -> bool:
+        return type_ != "table" or (name or "").startswith("orchestra_")
+
+    with pg_engine.connect() as conn:
+        ctx = MigrationContext.configure(
+            conn,
+            opts={"compare_type": True, "include_object": only_orchestra},
         )
-        conn.execute(text("DELETE FROM orchestra_trace WHERE seq = :s"), {"s": seq})
-    assert isinstance(seq, int)
+        diffs = compare_metadata(ctx, Base.metadata)
+    assert diffs == []
