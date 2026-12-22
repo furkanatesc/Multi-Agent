@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from src.orchestra.adapters.memory import (
@@ -106,7 +108,11 @@ def test_approve_agrees_and_supersedes_previous_version(env: Env) -> None:
     assert approval.subject is ApprovalSubject.CONTRACT
     assert approval.verdict is Verdict.APPROVE and approval.note == "ok"
     types = [e.type for e in env.trace.list(v1.id)]
-    assert types == ["contract.proposed", "contract.decided"]
+    assert types == [
+        "contract.proposed",
+        "contract.decided",
+        "contract.superseded",
+    ]
 
 
 def test_reject_supersedes_and_keeps_previous_agreed(env: Env) -> None:
@@ -147,3 +153,42 @@ def test_record_decision_traced(env: Env) -> None:
     ev = env.trace.list(d.id)
     assert [e.type for e in ev] == ["decision.recorded"]
     assert ev[0].payload["scope"] == "api"
+
+
+def test_endorse_after_decision_and_unknown_ids_raise(env: Env) -> None:
+    c = env.svc.propose_contract(name="n", parties=("a", "b"), text="t", proposer="a")
+    env.svc.decide_contract(c.id, Verdict.APPROVE)
+    with pytest.raises(InvalidTransition):
+        env.svc.endorse_contract(c.id, "b")
+    with pytest.raises(OrchestraError, match="unknown_contract"):
+        env.svc.endorse_contract("nope", "a")
+
+
+def test_parties_deduplicated_and_need_two(env: Env) -> None:
+    c = env.svc.propose_contract(
+        name="n", parties=("b", "a", "b"), text="t", proposer="a"
+    )
+    assert c.parties == ("b", "a")
+    with pytest.raises(OrchestraError, match="contract_needs_two_parties"):
+        env.svc.propose_contract(name="n", parties=("a", "a"), text="t", proposer="a")
+
+
+def test_supersede_emits_event_before_decided(env: Env) -> None:
+    v1 = env.svc.propose_contract(name="n", parties=("a", "b"), text="1", proposer="a")
+    env.svc.decide_contract(v1.id, Verdict.APPROVE)
+    v2 = env.svc.propose_contract(name="n", parties=("a", "b"), text="2", proposer="a")
+    env.svc.decide_contract(v2.id, Verdict.APPROVE)
+    events = [e for e in env.trace.list() if e.type.startswith("contract.")][2:]
+    assert [(e.type, e.subject_ids) for e in events] == [
+        ("contract.proposed", (v2.id,)),
+        ("contract.superseded", (v1.id,)),
+        ("contract.decided", (v2.id,)),
+    ]
+
+
+def test_unknown_verdict_fails_closed(env: Env) -> None:
+    c = env.svc.propose_contract(name="n", parties=("a", "b"), text="t", proposer="a")
+    with pytest.raises(OrchestraError, match="unknown_verdict"):
+        env.svc.decide_contract(c.id, cast(Verdict, "maybe"))
+    assert env.knowledge.get_contract(c.id) == c
+    assert env.requests.approvals_for(c.id) == []

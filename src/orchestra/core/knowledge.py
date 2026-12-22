@@ -67,8 +67,11 @@ class KnowledgeService:
         proposer: ServiceName,
         source_request_ids: Sequence[RequestId] = (),
     ) -> Contract:
+        parties = tuple(dict.fromkeys(parties))
         if proposer not in parties:
             raise OrchestraError("not_a_party")
+        if len(parties) < 2:
+            raise OrchestraError("contract_needs_two_parties")
         for party in parties:
             if self._registry.get(party) is None:
                 raise UnknownService(party)
@@ -115,15 +118,20 @@ class KnowledgeService:
         contract = self._get(contract_id)
         if contract.status is not _C.PROPOSED:
             raise InvalidTransition(f"{contract.status} -> decide")
-        approve = verdict is Verdict.APPROVE
-        moved = replace(contract, status=_C.AGREED if approve else _C.SUPERSEDED)
+        if verdict is Verdict.APPROVE:
+            status = _C.AGREED
+        elif verdict is Verdict.REJECT:
+            status = _C.SUPERSEDED
+        else:
+            raise OrchestraError("unknown_verdict")
+        moved = replace(contract, status=status)
         self._knowledge.update_contract(moved)
-        superseded: list[str] = []
-        if approve:
+        if status is _C.AGREED:
             for old in self._knowledge.contracts(contract.name):
                 if old.id != contract.id and old.status is _C.AGREED:
-                    self._knowledge.update_contract(replace(old, status=_C.SUPERSEDED))
-                    superseded.append(old.id)
+                    older = replace(old, status=_C.SUPERSEDED)
+                    self._knowledge.update_contract(older)
+                    self._emit("contract.superseded", older, {"by": contract.id})
         self._requests.add_approval(
             Approval(
                 contract.id,
@@ -136,11 +144,7 @@ class KnowledgeService:
         self._emit(
             "contract.decided",
             moved,
-            {
-                "verdict": str(verdict),
-                "status": str(moved.status),
-                "superseded": superseded,
-            },
+            {"verdict": str(verdict), "status": str(moved.status)},
         )
         return moved
 
