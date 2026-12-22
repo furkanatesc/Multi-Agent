@@ -44,7 +44,7 @@
 - The hub stores no Claude credentials or service secrets.
 
 **Testing and tooling**
-- Postgres tests carry `@pytest.mark.integration` and skip when Postgres is unreachable, following the pattern in `tests/test_checkpoint_postgres.py`. CI runs them because it provisions Postgres.
+- Postgres tests carry `@pytest.mark.integration`. They connect **only** to `ORCHESTRA_TEST_DATABASE_URL`, a disposable database that the harness downgrades and truncates, and skip immediately when it is unset or unreachable (3 s connect timeout). They never fall back to `DATABASE_URL`. CI sets it. *(Task 3 review ruling.)*
 - Gate: `venv/Scripts/python.exe -m pytest`, `-m mypy src/ --strict`, `-m ruff check .` and `-m ruff format --check .` must all be clean.
 - Logging uses structlog (`src.core.logging.logger`) and never logs bodies or tokens.
 - Constants: `QUEUE_LEASE = timedelta(minutes=10)` and `SWEEP_INTERVAL_SECONDS = 30`, with existing `APPROVAL_TTL`, `MAX_CHAIN_DEPTH` and `WORKTREE_TTL` unchanged.
@@ -330,6 +330,7 @@
   - `test_uow_rolls_back_everything_on_error` (Review Focus 2): inside the unit of work, submit, then raise a `RuntimeError`. Afterwards no request row and no trace row exist.
   - `test_complete_is_atomic`: monkeypatch `PgUsageLedger.record` to raise. The request is still RUNNING and no reply exists.
   - `test_sweep_fails_stalled_and_expires_overdue`, driving it with a controllable clock injected via `build_hub(..., clock=…)` for tests.
+- [ ] **Step 2b: Write `test_embed_dim_matches_migration`.** `HubSettings().EMBED_DIM == 384`, and it equals the dimension of `orchestra_memory.embedding` in the migration (Task 3 review M5).
 - [ ] **Step 3: Write `test_embed.py`.** Run it under `pytest.importorskip("fastembed")`. The `dim == 384` and Turkish text embeds. When fastembed is missing it skips, and the implementer reports that.
 - [ ] **Step 4: Run them.** They FAIL.
 - [ ] **Step 5: Implement.** Add `orchestra.yaml` to `.gitignore`, because it is real host config. Commit `orchestra.example.yaml` with two sample nodes and three services named `svc-a`, `svc-b` and `svc-c`: no real service names in the repo, since services are data.
