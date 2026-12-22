@@ -233,8 +233,7 @@ class OrchestrationService:
         require_operator(operator)
         if verdict is not Verdict.APPROVE and verdict is not Verdict.REJECT:
             raise OrchestraError("unknown_verdict")
-        self.expire_overdue()
-        req = self._get(req_id)
+        req = self._expire_if_overdue(self._get(req_id))
         if req.status is not _S.AWAITING_APPROVAL:
             raise InvalidTransition(f"{req.status} -> decide")
         check_hold(req, step_index)
@@ -292,8 +291,7 @@ class OrchestrationService:
         An overdue request is expired instead and returned as EXPIRED.
         """
         require_operator(operator)
-        self.expire_overdue()
-        req = self._get(req_id)
+        req = self._expire_if_overdue(self._get(req_id))
         if req.status is _S.EXPIRED:
             return req
         if req.status not in _CANCELLABLE:
@@ -387,16 +385,26 @@ class OrchestrationService:
         return failed
 
     def expire_overdue(self) -> list[Request]:
-        now = self._clock.now()
+        """Expire every overdue request (the sweeper's global pass)."""
         expired: list[Request] = []
         for status in _EXPIRABLE:
             for req in self._requests.list(status):
-                if req.deadline is not None and req.deadline < now:
-                    moved = transition(req, _S.EXPIRED, now, reason="deadline_passed")
-                    self._requests.update(moved)
-                    self._emit("request.expired", moved, {})
+                moved = self._expire_if_overdue(req)
+                if moved is not req:
                     expired.append(moved)
         return expired
+
+    def _expire_if_overdue(self, req: Request) -> Request:
+        """`req` expired (written and traced) if it is past its deadline,
+        otherwise `req` itself. Operator calls expire only their own target,
+        so an unrelated request never makes them conflict with the sweeper."""
+        now = self._clock.now()
+        if req.status not in _EXPIRABLE or req.deadline is None or req.deadline >= now:
+            return req
+        moved = transition(req, _S.EXPIRED, now, reason="deadline_passed")
+        self._requests.update(moved)
+        self._emit("request.expired", moved, {})
+        return moved
 
     def authorize_action(
         self, req_id: RequestId, category: StepCategory, target: str

@@ -233,8 +233,13 @@ class MemoryService:
         return self.ingest(service, MemoryKind.DECISION, d.id, d.text)
 
     def ingest_contract(self, c: Contract) -> int:
-        for party in c.parties:
-            self._require(party)
+        """One copy per party; stores nothing if any party is excluded (the
+        same rule as replies)."""
+        parties = [self._require(party) for party in c.parties]
+        if any(p.memory is MemoryScope.EXCLUDE for p in parties):
+            for party in c.parties:
+                self._skip(party, MemoryKind.CONTRACT, c.id)
+            return 0
         return sum(
             self.ingest(party, MemoryKind.CONTRACT, c.id, c.text) for party in c.parties
         )

@@ -197,7 +197,7 @@ def test_ingest_contract_one_copy_per_party() -> None:
     c = Contract(
         id="c1",
         name="api",
-        parties=("alpha", "beta", "secret"),
+        parties=("alpha", "beta"),
         text="sözleşme metni",
         version=1,
         status=ContractStatus.AGREED,
@@ -285,3 +285,28 @@ def test_forget_service_purges_and_traces() -> None:
     assert ev.type == "memory.purged"
     assert ev.payload == {"service": "alpha", "chunks": 2}
     assert rig.svc.forget_service("alpha") == 0
+
+
+def _contract(parties: tuple[str, ...]) -> Contract:
+    return Contract(
+        id="c2",
+        name="api",
+        parties=parties,
+        text="sözleşme metni",
+        version=1,
+        status=ContractStatus.AGREED,
+        endorsed_by=frozenset(),
+        source_request_ids=(),
+        created_at=T0,
+    )
+
+
+def test_ingest_contract_stores_nothing_if_any_party_excluded() -> None:
+    """Same rule as replies: one excluded party keeps the text out of memory."""
+    rig = Rig()
+    assert rig.svc.ingest_contract(_contract(("alpha", "beta", "secret"))) == 0
+    assert texts(rig) == []
+    events = rig.trace.list()
+    assert [e.type for e in events] == ["memory.skipped"] * 3
+    assert [e.payload["service"] for e in events] == ["alpha", "beta", "secret"]
+    assert all(e.payload["reason"] == "excluded" for e in events)

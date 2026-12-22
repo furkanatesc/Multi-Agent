@@ -697,3 +697,36 @@ def test_complete_after_lease_end_raises_and_reap_fails_it(env: Env) -> None:
     assert env.requests.get_reply(running.id) is None
     [failed] = env.svc.reap_stalled()
     assert failed.status is _S.FAILED
+
+
+# -- final review M2: decide/cancel expire only their own target --------------------
+
+
+def _overdue_bystander(env: Env) -> tuple[Request, Request]:
+    """An unrelated QUEUED request that is overdue, and an awaiting target that
+    is not."""
+    bystander = _submit(env, to="a", frm="b", key="k-by")
+    assert bystander.status is _S.QUEUED and bystander.deadline is not None
+    env.clock.advance(timedelta(hours=13))
+    target = _planned_change(env)
+    env.clock.advance(timedelta(hours=12))
+    assert bystander.deadline < env.clock.now()
+    assert target.deadline is not None and target.deadline > env.clock.now()
+    return bystander, target
+
+
+def test_decide_does_not_expire_unrelated_requests(env: Env) -> None:
+    bystander, target = _overdue_bystander(env)
+    moved = env.svc.decide(target.id, Verdict.APPROVE, operator="op")
+    assert moved.status is _S.QUEUED
+    stored = env.requests.get(bystander.id)
+    assert stored is not None and stored.status is _S.QUEUED
+    assert "request.expired" not in [e.type for e in env.trace.list()]
+
+
+def test_cancel_does_not_expire_unrelated_requests(env: Env) -> None:
+    bystander, target = _overdue_bystander(env)
+    assert env.svc.cancel(target.id, operator="op").status is _S.REJECTED
+    stored = env.requests.get(bystander.id)
+    assert stored is not None and stored.status is _S.QUEUED
+    assert "request.expired" not in [e.type for e in env.trace.list()]

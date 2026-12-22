@@ -128,3 +128,30 @@ def test_phone_with_leading_parenthesis() -> None:
 )
 def test_pii_glued_to_words(text: str, expected: str) -> None:
     assert RuleRedactor().redact(text).text == expected
+
+
+# -- final review M1 (synthetic data only) ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("IBAN a1TR330006100519786457841326", "IBAN a1[IBAN]"),
+        ("9TR330006100519786457841326", "9[IBAN]"),
+        ("iban TR 33 0006 1005 1978 6457 8413 26 son", "iban [IBAN] son"),
+        ("tr 33 0006 1005 1978 6457 8413 26", "[IBAN]"),
+    ],
+)
+def test_iban_glued_after_digit_or_spaced_country(text: str, expected: str) -> None:
+    r = RuleRedactor().redact(text)
+    assert r.text == expected
+    assert r.counts["iban"] == 1
+
+
+@pytest.mark.parametrize(
+    "text", ["00905321234567", "0090 532 123 45 67", "0090-532-123-45-67"]
+)
+def test_phone_with_0090_prefix(text: str) -> None:
+    r = RuleRedactor().redact(f"ara {text} lütfen")
+    assert r.text == "ara [TELEFON] lütfen"
+    assert r.counts["telefon"] == 1
