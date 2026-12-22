@@ -20,6 +20,7 @@ from src.orchestra.core.ports import (
     TraceStore,
     UsageLedger,
 )
+from src.orchestra.core.service import OrchestrationService
 from src.orchestra.core.types import (
     APPROVAL_TTL,
     MAX_CHAIN_DEPTH,
@@ -88,6 +89,7 @@ __all__ = [
     "Node",
     "NodeName",
     "OrchestraError",
+    "OrchestrationService",
     "PER_ACTION_CATEGORIES",
     "Plan",
     "PlanRequired",

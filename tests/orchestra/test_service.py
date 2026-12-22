@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import timedelta
+
+import pytest
+
+from src.orchestra.adapters.memory import (
+    FixedClock,
+    InMemoryKnowledge,
+    InMemoryQueue,
+    InMemoryRegistry,
+    InMemoryRequests,
+    InMemoryTrace,
+    InMemoryUsageLedger,
+    RecordingApprovalChannel,
+    SequentialIds,
+)
+from src.orchestra.core import (
+    Budget,
+    InvalidTransition,
+    ModelPrice,
+    Node,
+    OrchestraError,
+    OrchestrationService,
+    PlanStep,
+    Policy,
+    PriceTable,
+    Request,
+    RequestKind,
+    RequestStatus,
+    Service,
+    ServiceName,
+    StepCategory,
+    UnknownService,
+    Usage,
+    Verdict,
+)
+from tests.orchestra import T0
+
+_S = RequestStatus
+STEPS = (
+    PlanStep(StepCategory.EDIT, "src/a.py"),
+    PlanStep(StepCategory.RESTART, "systemctl restart b"),
+)
+
+
+@dataclass
+class Env:
+    svc: OrchestrationService
+    registry: InMemoryRegistry
+    requests: InMemoryRequests
+    queue: InMemoryQueue
+    trace: InMemoryTrace
+    approvals: RecordingApprovalChannel
+    ledger: InMemoryUsageLedger
+    clock: FixedClock
+
+
+def _env(budgets: Mapping[ServiceName, Budget] | None = None) -> Env:
+    registry = InMemoryRegistry()
+    registry.upsert(Service("a", node="n1", path="/a", policy=Policy.AUTOMATIC))
+    registry.upsert(Service("b", node="n2", path="/b", policy=Policy.APPROVED))
+    registry.upsert_node(Node("n1", os="linux"))
+    registry.upsert_node(Node("n2", os="windows"))
+    requests = InMemoryRequests()
+    queue = InMemoryQueue()
+    trace = InMemoryTrace()
+    approvals = RecordingApprovalChannel()
+    ledger = InMemoryUsageLedger()
+    clock = FixedClock(T0)
+    svc = OrchestrationService(
+        registry=registry,
+        requests=requests,
+        queue=queue,
+        trace=trace,
+        approvals=approvals,
+        knowledge=InMemoryKnowledge(),
+        ledger=ledger,
+        prices=PriceTable(version="v1", models={"m": ModelPrice(3.0, 15.0, 0.3)}),
+        budgets=budgets or {},
+        clock=clock,
+        ids=SequentialIds(),
+    )
+    return Env(svc, registry, requests, queue, trace, approvals, ledger, clock)
+
+
+@pytest.fixture
+def env() -> Env:
+    return _env()
+
+
+def _submit(
+    env: Env,
+    kind: RequestKind = RequestKind.ASK,
+    to: ServiceName = "b",
+    frm: ServiceName = "a",
+    key: str = "k1",
+    parent_id: str | None = None,
+) -> Request:
+    return env.svc.submit(
+        from_service=frm,
+        to_service=to,
+        kind=kind,
+        body="please",
+        idempotency_key=key,
+        parent_id=parent_id,
+    )
+
+
+def _planned_change(env: Env) -> Request:
+    req = _submit(env, RequestKind.CHANGE)
+    claimed = env.svc.claim("n2")
+    assert claimed is not None and claimed.status is _S.PLANNING
+    return env.svc.attach_plan(req.id, STEPS, "low risk")
+
+
+def _running_change(env: Env) -> Request:
+    req = _planned_change(env)
+    env.svc.decide(req.id, Verdict.APPROVE)
+    running = env.svc.claim("n2")
+    assert running is not None and running.status is _S.RUNNING
+    return running
+
+
+def test_ask_to_approved_service_is_queued_on_target_node(env: Env) -> None:
+    req = _submit(env)
+    assert req.status is _S.QUEUED
+    assert req.depth == 0 and req.conversation_id.startswith("conv")
+    assert env.svc.claim("n1") is None
+    claimed = env.svc.claim("n2")
+    assert claimed is not None
+    assert claimed.id == req.id and claimed.status is _S.RUNNING
+
+
+def test_duplicate_idempotency_key_returns_same_request_single_trace(
+    env: Env,
+) -> None:
+    first = _submit(env)
+    second = _submit(env, kind=RequestKind.CHANGE)
+    assert second == first
+    assert len(env.requests.list()) == 1
+    assert [e.type for e in env.trace.list()] == ["request.submitted"]
+    assert env.svc.claim("n2") is not None
+    assert env.svc.claim("n2") is None  # enqueued once
+
+
+def test_unknown_and_self_targets_raise(env: Env) -> None:
+    with pytest.raises(UnknownService):
+        _submit(env, to="zzz")
+    with pytest.raises(UnknownService):
+        _submit(env, frm="zzz")
+    with pytest.raises(OrchestraError, match="self_request"):
+        _submit(env, frm="b", to="b")
+    with pytest.raises(OrchestraError, match="unknown_parent"):
+        _submit(env, parent_id="nope")
+    assert env.requests.list() == []
+
+
+def test_change_to_approved_goes_planning_then_awaiting_with_plan_then_queued(
+    env: Env,
+) -> None:
+    req = _submit(env, RequestKind.CHANGE)
+    assert req.status is _S.PLANNING
+    assert req.policy_snapshot is Policy.APPROVED
+    assert req.deadline == T0 + timedelta(hours=24)
+    env.clock.advance(timedelta(hours=1))
+    assert env.svc.claim("n2") == req  # returned as-is, still PLANNING
+    planned = env.svc.attach_plan(req.id, STEPS, "low risk")
+    assert planned.status is _S.AWAITING_APPROVAL
+    assert planned.plan is not None and planned.plan.steps == STEPS
+    assert planned.deadline == T0 + timedelta(hours=25)
+    assert env.approvals.pending == [planned]
+    approved = env.svc.decide(req.id, Verdict.APPROVE, note="ok")
+    assert approved.status is _S.QUEUED
+    assert [a.verdict for a in env.requests.approvals_for(req.id)] == [Verdict.APPROVE]
+    claimed = env.svc.claim("n2")
+    assert claimed is not None and claimed.status is _S.RUNNING
+    assert len(env.approvals.pending) == 1
+
+
+def test_attach_plan_before_claim_raises(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE)
+    with pytest.raises(InvalidTransition, match="plan_before_claim"):
+        env.svc.attach_plan(req.id, STEPS, "")
+    stored = env.requests.get(req.id)
+    assert stored is not None and stored.status is _S.PLANNING
+
+
+def test_policy_flip_does_not_release_pending_request(env: Env) -> None:
+    req = _planned_change(env)
+    env.registry.upsert(Service("b", node="n2", path="/b", policy=Policy.AUTOMATIC))
+    stored = env.requests.get(req.id)
+    assert stored is not None
+    assert stored.status is _S.AWAITING_APPROVAL
+    assert stored.policy_snapshot is Policy.APPROVED
+    assert env.svc.claim("n2") is None
+
+
+def test_change_to_automatic_is_queued_directly(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE, to="a", frm="b")
+    assert req.status is _S.QUEUED
+    assert req.policy_snapshot is Policy.AUTOMATIC
+    claimed = env.svc.claim("n1")
+    assert claimed is not None and claimed.status is _S.RUNNING
+
+
+def test_chain_depth_limit(env: Env) -> None:
+    parent = _submit(env, key="k0")
+    for i in range(1, 6):
+        parent = _submit(env, key=f"k{i}", parent_id=parent.id)
+        assert parent.depth == i and parent.status is _S.QUEUED
+    root_conv = env.requests.list()[0].conversation_id
+    assert parent.conversation_id == root_conv
+    too_deep = _submit(env, key="k6", parent_id=parent.id)
+    assert too_deep.depth == 6
+    assert too_deep.status is _S.REJECTED
+    assert too_deep.reason == "chain_depth_exceeded"
+
+
+def test_decide_on_expired_raises_and_stays_expired(env: Env) -> None:
+    req = _planned_change(env)
+    env.clock.advance(timedelta(hours=25))
+    with pytest.raises(InvalidTransition):
+        env.svc.decide(req.id, Verdict.APPROVE)
+    stored = env.requests.get(req.id)
+    assert stored is not None and stored.status is _S.EXPIRED
+    assert env.requests.approvals_for(req.id) == []
+
+
+def test_expire_overdue_skips_stale_queue_entries(env: Env) -> None:
+    req = _submit(env)
+    env.clock.advance(timedelta(hours=25))
+    expired = env.svc.expire_overdue()
+    assert [r.id for r in expired] == [req.id]
+    assert expired[0].status is _S.EXPIRED
+    assert env.trace.list()[-1].type == "request.expired"
+    assert env.svc.claim("n2") is None
+
+
+def test_double_approve_raises(env: Env) -> None:
+    req = _planned_change(env)
+    env.svc.decide(req.id, Verdict.APPROVE)
+    with pytest.raises(InvalidTransition):
+        env.svc.decide(req.id, Verdict.APPROVE)
+    assert len(env.requests.approvals_for(req.id)) == 1
+
+
+def test_reject_plan(env: Env) -> None:
+    req = _planned_change(env)
+    rejected = env.svc.decide(req.id, Verdict.REJECT, note="no")
+    assert rejected.status is _S.REJECTED
+    assert env.svc.claim("n2") is None
+
+
+def test_per_action_approval_round_trip(env: Env) -> None:
+    running = _running_change(env)
+    env.clock.advance(timedelta(hours=2))
+    held = env.svc.request_action_approval(running.id, 1)
+    assert held.status is _S.AWAITING_APPROVAL
+    assert held.reason == "action:1"
+    assert held.deadline == env.clock.now() + timedelta(hours=24)
+    assert env.approvals.pending[-1] == held
+    with pytest.raises(InvalidTransition):
+        env.svc.decide(running.id, Verdict.APPROVE, step_index=0)
+    approved = env.svc.decide(running.id, Verdict.APPROVE, step_index=1)
+    assert approved.status is _S.QUEUED
+    assert 1 in approved.approved_actions
+    again = env.svc.claim("n2")
+    assert again is not None and again.status is _S.RUNNING
+    assert 1 in again.approved_actions
+
+
+def test_complete_prices_usage_records_ledger_and_delivered_ref(env: Env) -> None:
+    running = _running_change(env)
+    usage = Usage(input_tokens=1000, output_tokens=200, model="m")
+    reply = env.svc.complete(running.id, "done", usage, delivered_ref="orch/req-1")
+    assert reply.usage.cost_usd > 0
+    today = env.clock.now().date()
+    assert env.ledger.total_for_day("b", today) == reply.usage
+    assert env.requests.get_reply(running.id) == reply
+    stored = env.requests.get(running.id)
+    assert stored is not None and stored.status is _S.DELIVERED
+    last = env.trace.list()[-1]
+    assert last.type == "request.completed" and last.usage == reply.usage
+
+
+def test_complete_without_ref_is_answered(env: Env) -> None:
+    _submit(env)
+    running = env.svc.claim("n2")
+    assert running is not None
+    env.svc.complete(running.id, "42", Usage(input_tokens=1, model="m"))
+    stored = env.requests.get(running.id)
+    assert stored is not None and stored.status is _S.ANSWERED
+
+
+def test_fail_records_reason(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE)
+    failed = env.svc.fail(req.id, "boom")  # PLANNING, never claimed
+    assert failed.status is _S.FAILED and failed.reason == "boom"
+    assert env.trace.list()[-1].type == "request.failed"
+
+
+def test_budget_over_rejects_ask_and_holds_change() -> None:
+    env = _env(budgets={"b": Budget(daily_tokens=10)})
+    env.ledger.record("b", Usage(input_tokens=10), T0)
+    ask = _submit(env, key="k1")
+    assert ask.status is _S.REJECTED and ask.reason == "budget_exceeded"
+    change = _submit(env, RequestKind.CHANGE, key="k2")
+    assert change.status is _S.AWAITING_APPROVAL
+    assert change.reason == "budget_exceeded" and change.plan is None
+    assert env.approvals.pending == [change]
+    assert env.svc.claim("n2") is None
+    released = env.svc.decide(change.id, Verdict.APPROVE)
+    assert released.status is _S.PLANNING
+    claimed = env.svc.claim("n2")
+    assert claimed is not None and claimed.status is _S.PLANNING
+
+
+def test_budget_ignores_other_billing_mode() -> None:
+    env = _env(budgets={"b": Budget(daily_usd=0.01)})
+    env.ledger.record("b", Usage(input_tokens=1, cost_usd=5.0), T0)
+    assert _submit(env).status is _S.QUEUED  # n2 is subscription: tokens only
+
+
+def test_attach_plan_rejects_duplicate_steps(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE)
+    env.svc.claim("n2")
+    step = PlanStep(StepCategory.RESTART, "systemctl restart b")
+    with pytest.raises(OrchestraError, match="duplicate_plan_step"):
+        env.svc.attach_plan(req.id, (step, replace(step, detail="x")), "")
+    stored = env.requests.get(req.id)
+    assert stored is not None and stored.status is _S.PLANNING
+
+
+def test_attach_plan_requires_planning(env: Env) -> None:
+    req = _submit(env)
+    with pytest.raises(InvalidTransition):
+        env.svc.attach_plan(req.id, STEPS, "")
+
+
+def test_every_transition_is_traced_in_order(env: Env) -> None:
+    running = _running_change(env)
+    env.svc.complete(running.id, "done", Usage(model="m"))
+    events = env.trace.list(running.id)
+    assert [e.type for e in events] == [
+        "request.submitted",
+        "plan.attached",
+        "approval.decided",
+        "request.running",
+        "request.completed",
+    ]
+    assert [e.seq for e in events] == sorted(e.seq for e in events)
+    assert events[0].payload == {
+        "kind": "change",
+        "from": "a",
+        "to": "b",
+        "status": "planning",
+        "depth": 0,
+    }
