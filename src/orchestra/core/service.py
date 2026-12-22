@@ -6,7 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from src.orchestra.core.lifecycle import transition
-from src.orchestra.core.policy import initial_status, needs_approval
+from src.orchestra.core.policy import (
+    PER_ACTION_CATEGORIES,
+    initial_status,
+    needs_approval,
+)
 from src.orchestra.core.ports import (
     ApprovalChannel,
     Clock,
@@ -254,7 +258,13 @@ class OrchestrationService:
         now = self._clock.now()
         reason = f"action:{step_index}"
         moved = transition(req, _S.AWAITING_APPROVAL, now, reason=reason)
-        self._queue.ack(req.id)
+        steps = () if req.plan is None else req.plan.steps
+        if not (
+            0 <= step_index < len(steps)
+            and steps[step_index].category in PER_ACTION_CATEGORIES
+        ):
+            raise OrchestraError("invalid_step_index")
+        self._ack(req.id, "action_without_claim")
         moved = replace(moved, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
@@ -280,14 +290,18 @@ class OrchestrationService:
     def complete(
         self, req_id: RequestId, body: str, usage: Usage, delivered_ref: str = ""
     ) -> Reply:
+        """Finish a RUNNING request and bill its usage.
+
+        Persistent adapters must execute complete() as one unit of work.
+        """
         req = self._get(req_id)
         now = self._clock.now()
         moved = transition(req, _S.DELIVERED if delivered_ref else _S.ANSWERED, now)
         priced = self._prices.price(usage)
-        self._ledger.record(req.to_service, priced, now)
         reply = Reply(req.id, body, priced, now, delivered_ref)
         self._requests.update(moved)
         self._requests.add_reply(reply)
+        self._ledger.record(req.to_service, priced, now)
         self._release(req.id)
         self._emit(
             "request.completed",

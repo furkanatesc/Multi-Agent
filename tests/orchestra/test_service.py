@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -242,9 +242,56 @@ def test_expire_overdue_skips_stale_queue_entries(env: Env) -> None:
 def test_double_approve_raises(env: Env) -> None:
     req = _planned_change(env)
     env.svc.decide(req.id, Verdict.APPROVE)
+    events_before = len(env.trace.list())
     with pytest.raises(InvalidTransition):
         env.svc.decide(req.id, Verdict.APPROVE)
     assert len(env.requests.approvals_for(req.id)) == 1
+    assert len(env.trace.list()) == events_before
+    stored = env.requests.get(req.id)
+    assert stored is not None and stored.status is _S.QUEUED
+    claimed = env.svc.claim("n2")
+    assert claimed is not None and claimed.id == req.id
+    assert env.svc.claim("n2") is None  # enqueued exactly once
+
+
+def test_approve_rejected_raises(env: Env) -> None:
+    req = _planned_change(env)
+    env.svc.decide(req.id, Verdict.REJECT)
+    with pytest.raises(InvalidTransition):
+        env.svc.decide(req.id, Verdict.APPROVE)
+    stored = env.requests.get(req.id)
+    assert stored is not None and stored.status is _S.REJECTED
+
+
+def test_request_action_approval_without_claim_raises(env: Env) -> None:
+    running = _running_change(env)
+    env.queue.ack(running.id)
+    with pytest.raises(InvalidTransition, match="action_without_claim"):
+        env.svc.request_action_approval(running.id, 1)
+    stored = env.requests.get(running.id)
+    assert stored is not None and stored.status is _S.RUNNING
+
+
+@pytest.mark.parametrize("step_index", [-1, 2, 0])  # 0 is EDIT, not per-action
+def test_request_action_approval_rejects_invalid_step(
+    env: Env, step_index: int
+) -> None:
+    running = _running_change(env)
+    events_before = len(env.trace.list())
+    with pytest.raises(OrchestraError, match="invalid_step_index"):
+        env.svc.request_action_approval(running.id, step_index)
+    assert env.requests.get(running.id) == running
+    assert len(env.trace.list()) == events_before
+    env.svc.request_action_approval(running.id, 1)  # claim still held
+
+
+def test_request_action_approval_without_plan_raises(env: Env) -> None:
+    _submit(env)
+    running = env.svc.claim("n2")
+    assert running is not None and running.plan is None
+    with pytest.raises(OrchestraError, match="invalid_step_index"):
+        env.svc.request_action_approval(running.id, 0)
+    assert env.requests.get(running.id) == running
 
 
 def test_reject_plan(env: Env) -> None:
@@ -359,3 +406,30 @@ def test_every_transition_is_traced_in_order(env: Env) -> None:
         "status": "planning",
         "depth": 0,
     }
+
+
+def test_budget_hold_on_automatic_service_approves_to_queued() -> None:
+    env = _env(budgets={"a": Budget(daily_tokens=10)})
+    env.ledger.record("a", Usage(input_tokens=10), T0)
+    held = _submit(env, RequestKind.CHANGE, to="a", frm="b")
+    assert held.status is _S.AWAITING_APPROVAL and held.reason == "budget_exceeded"
+    released = env.svc.decide(held.id, Verdict.APPROVE)
+    assert released.status is _S.QUEUED
+    claimed = env.svc.claim("n1")
+    assert claimed is not None and claimed.status is _S.RUNNING
+
+
+def test_complete_persists_request_before_ledger(env: Env) -> None:
+    running = _running_change(env)
+    seen: list[RequestStatus] = []
+
+    class SpyLedger(InMemoryUsageLedger):
+        def record(self, service: ServiceName, usage: Usage, at: datetime) -> None:
+            stored = env.requests.get(running.id)
+            assert stored is not None and env.requests.get_reply(running.id)
+            seen.append(stored.status)
+            super().record(service, usage, at)
+
+    env.svc._ledger = SpyLedger()
+    env.svc.complete(running.id, "done", Usage(model="m"))
+    assert seen == [_S.ANSWERED]
