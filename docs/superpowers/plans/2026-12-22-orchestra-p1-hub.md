@@ -403,5 +403,6 @@
   - node-facing endpoints over `NodeTransport` (R5);
   - a LISTEN consumer for `orchestra_queue`;
   - memory ingestion triggers (R6);
+  - **Required (P1 Task 4 review M6):** contract updates get optimistic concurrency (`version` column and conditional update) before agents can endorse contracts concurrently through the `orchestrator` tools;
   - the per-request cap (R2).
 - **P3 Dashboard:** consumes the P1 API (`/overview`, `/requests`, `/stream`, ...).
