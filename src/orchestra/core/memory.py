@@ -15,6 +15,7 @@ from src.orchestra.core.types import (
     MemoryScope,
     Reply,
     Request,
+    Service,
     ServiceName,
     UnknownService,
 )
@@ -79,6 +80,10 @@ class MemoryStore(Protocol):
         chunk_index) ascending."""
         ...
 
+    def delete_service(self, service: ServiceName) -> int:
+        """Remove every chunk of a service; returns the number removed."""
+        ...
+
 
 @runtime_checkable
 class Redactor(Protocol):
@@ -100,7 +105,7 @@ def chunk_text(text: str, size: int = 1000, overlap: int = 150) -> list[str]:
             floor = start + overlap  # a split below this would not advance
             for sep in ("\n\n", "\n"):
                 idx = text.rfind(sep, floor, end)
-                if idx != -1 and idx + len(sep) > floor:
+                if idx != -1:
                     end = idx + len(sep)
                     break
         piece = text[start:end]
@@ -138,14 +143,11 @@ class MemoryService:
     def ingest(
         self, service: ServiceName, kind: MemoryKind, source_ref: str, text: str
     ) -> int:
-        svc = self._registry.get(service)
-        if svc is None:
-            raise UnknownService(service)
+        svc = self._require(service)
+        if svc.memory is MemoryScope.EXCLUDE:
+            return self._skip(service, kind, source_ref)
         now = self._clock.now()
         base = {"service": service, "kind": str(kind), "source_ref": source_ref}
-        if svc.memory is MemoryScope.EXCLUDE:
-            self._trace.append("memory.skipped", (service, source_ref), base, now)
-            return 0
         redacted = self._redactor.redact(text)
         pieces = chunk_text(redacted.text)
         chunks = [
@@ -174,7 +176,31 @@ class MemoryService:
         )
         return len(chunks)
 
+    def _skip(self, service: ServiceName, kind: MemoryKind, source_ref: str) -> int:
+        self._trace.append(
+            "memory.skipped",
+            (service, source_ref),
+            {
+                "service": service,
+                "kind": str(kind),
+                "source_ref": source_ref,
+                "reason": "excluded",
+            },
+            self._clock.now(),
+        )
+        return 0
+
+    def _require(self, service: ServiceName) -> Service:
+        svc = self._registry.get(service)
+        if svc is None:
+            raise UnknownService(service)
+        return svc
+
     def ingest_reply(self, req: Request, reply: Reply) -> int:
+        """Stores nothing if either side of the exchange is excluded."""
+        sender = self._require(req.from_service)
+        if sender.memory is MemoryScope.EXCLUDE:
+            return self._skip(req.to_service, MemoryKind.REPLY, req.id)
         text = f"Q: {req.body}\n\nA: {reply.body}"
         return self.ingest(req.to_service, MemoryKind.REPLY, req.id, text)
 
@@ -182,12 +208,27 @@ class MemoryService:
         return self.ingest(service, MemoryKind.DECISION, d.id, d.text)
 
     def ingest_contract(self, c: Contract) -> int:
+        for party in c.parties:
+            self._require(party)
         return sum(
             self.ingest(party, MemoryKind.CONTRACT, c.id, c.text) for party in c.parties
         )
 
+    def forget_service(self, service: ServiceName) -> int:
+        """Purge a service's memory (e.g. when it is switched to exclude)."""
+        removed = self._store.delete_service(service)
+        self._trace.append(
+            "memory.purged",
+            (service,),
+            {"service": service, "chunks": removed},
+            self._clock.now(),
+        )
+        return removed
+
     def search(
         self, query: str, *, service: ServiceName | None = None, k: int = 5
     ) -> list[MemoryHit]:
+        if k < 1:
+            raise ValueError("k must be >= 1")
         vector = self._embedder.embed([self._redactor.redact(query).text])[0]
         return self._store.search(vector, k=k, service=service)

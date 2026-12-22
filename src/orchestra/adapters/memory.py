@@ -301,9 +301,18 @@ class InMemoryMemoryStore:
         if chunks:
             self._rows[key] = list(zip(chunks, vectors, strict=True))
 
+    def delete_service(self, service: ServiceName) -> int:
+        doomed = [key for key in self._rows if key[0] == service]
+        removed = sum(len(self._rows[key]) for key in doomed)
+        for key in doomed:
+            del self._rows[key]
+        return removed
+
     def search(
         self, vector: tuple[float, ...], *, k: int, service: ServiceName | None
     ) -> list[MemoryHit]:
+        if k < 1:
+            raise ValueError("k must be >= 1")
         self._check(vector)
         qn = math.sqrt(sum(x * x for x in vector))
         hits: list[MemoryHit] = []

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from types import MappingProxyType
 
 from src.orchestra.core.memory import Redaction
 
-_IBAN = re.compile(r"TR\d{2}(?:\s?\d{4}){5}\s?\d{2}")
+_IBAN = re.compile(
+    r"(?<![\w])TR\d{2}(?:[\s-]?\d{4}){5}[\s-]?\d{2}(?!\d)", re.IGNORECASE
+)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
+_TCKN = re.compile(r"(?<!\d)[1-9](?:[ .\-]?\d){10}(?!\d)")
 _PHONE = re.compile(
-    r"(?<!\d)(?:\+90|0)?\s*5\d{2}[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
+    r"(?<!\d)(?:(?:\+90|90|0)[\s.\-]*)?\(?[2-5]\d{2}\)?"
+    r"[\s.\-]*\d{3}[\s.\-]*\d{2}[\s.\-]*\d{2}(?!\d)"
 )
 
 
@@ -46,7 +50,7 @@ class RuleRedactor:
         text = swap("eposta", "[EPOSTA]", _EMAIL, text)
 
         def tckn(m: re.Match[str]) -> str:
-            if not _tckn_valid(m.group()):
+            if not _tckn_valid(re.sub(r"[ .\-]", "", m.group())):
                 return m.group()
             counts["tckn"] += 1
             return "[TCKN]"
@@ -55,12 +59,12 @@ class RuleRedactor:
         text = swap("telefon", "[TELEFON]", _PHONE, text)
 
         def name(m: re.Match[str]) -> str:
-            folded = m.group().casefold()
-            if any(w in folded for w in self._allow):
+            tokens = m.group().casefold().split()
+            if tokens and all(t in self._allow for t in tokens):
                 return m.group()
             counts["ad"] += 1
             return "[AD]"
 
         for pattern in self._names:
             text = pattern.sub(name, text)
-        return Redaction(text=text, counts=counts)
+        return Redaction(text=text, counts=MappingProxyType(counts))

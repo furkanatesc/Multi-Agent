@@ -93,7 +93,12 @@ def test_excluded_service_never_stored() -> None:
     assert texts(rig) == []
     ev = rig.trace.list()[0]
     assert ev.type == "memory.skipped"
-    assert ev.payload == {"service": "secret", "kind": "doc", "source_ref": "d1"}
+    assert ev.payload == {
+        "service": "secret",
+        "kind": "doc",
+        "source_ref": "d1",
+        "reason": "excluded",
+    }
 
 
 def test_unknown_service_raises() -> None:
@@ -214,3 +219,61 @@ def test_store_rejects_wrong_dim() -> None:
     assert store.search((1.0, 0.0, 0.0, 0.0), k=1, service=None) == []
     with pytest.raises(ValueError):
         store.replace_source("alpha", MemoryKind.DOC, "d1", [], [(1.0,)])
+
+
+def _reply(rig: Rig, frm: str, to: str) -> int:
+    req = make_request(id="r9", from_service=frm, to_service=to, body="Soru?")
+    reply = Reply(request_id="r9", body="Cevap.", usage=Usage(), created_at=T0)
+    return rig.svc.ingest_reply(req, reply)
+
+
+def test_ingest_reply_skipped_if_either_side_excluded() -> None:
+    rig = Rig()
+    assert _reply(rig, "secret", "alpha") == 0
+    assert _reply(rig, "alpha", "secret") == 0
+    assert texts(rig) == []
+    events = rig.trace.list()
+    assert [e.type for e in events] == ["memory.skipped", "memory.skipped"]
+    assert all(e.payload["reason"] == "excluded" for e in events)
+
+
+def test_ingest_contract_validates_all_parties_first() -> None:
+    rig = Rig()
+    c = Contract(
+        id="c1",
+        name="api",
+        parties=("alpha", "ghost"),
+        text="metin",
+        version=1,
+        status=ContractStatus.AGREED,
+        endorsed_by=frozenset(),
+        source_request_ids=(),
+        created_at=T0,
+    )
+    with pytest.raises(UnknownService):
+        rig.svc.ingest_contract(c)
+    assert texts(rig) == []
+    assert rig.trace.list() == []
+
+
+def test_search_k_must_be_positive() -> None:
+    rig = Rig()
+    with pytest.raises(ValueError):
+        rig.svc.search("x", k=0)
+    with pytest.raises(ValueError):
+        rig.store.search(_vec("x"), k=0, service=None)
+
+
+def test_forget_service_purges_and_traces() -> None:
+    rig = Rig()
+    rig.svc.ingest("alpha", MemoryKind.DOC, "d1", "bir")
+    rig.svc.ingest("alpha", MemoryKind.DOC, "d2", "iki")
+    rig.svc.ingest("beta", MemoryKind.DOC, "d3", "üç")
+    assert rig.svc.forget_service("alpha") == 2
+    assert [
+        h.chunk.service for h in rig.store.search(_vec("x"), k=9, service=None)
+    ] == ["beta"]
+    ev = rig.trace.list("alpha")[-1]
+    assert ev.type == "memory.purged"
+    assert ev.payload == {"service": "alpha", "chunks": 2}
+    assert rig.svc.forget_service("alpha") == 0

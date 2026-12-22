@@ -1,5 +1,7 @@
 """RuleRedactor: Turkish PII stripping (synthetic data only)."""
 
+import pytest
+
 from src.orchestra.adapters.redaction import RuleRedactor
 from src.orchestra.core.memory import Redactor
 
@@ -53,3 +55,53 @@ def test_no_pii_identical() -> None:
 
 def test_satisfies_port() -> None:
     assert isinstance(RuleRedactor(), Redactor)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0 (532) 123 45 67",
+        "+90 (532) 123 45 67",
+        "905321234567",
+        "0532.123.45.67",
+        "0212 345 67 89",
+        "0532-123-45-67",
+    ],
+)
+def test_phone_formats_broad(text: str) -> None:
+    assert RuleRedactor().redact(f"ara {text} lütfen").text == "ara [TELEFON] lütfen"
+
+
+@pytest.mark.parametrize("text", ["100 000 001 46", "100.000.001.46", "1000-0000-146"])
+def test_tckn_separated(text: str) -> None:
+    assert RuleRedactor().redact(f"no {text} bitti").text == "no [TCKN] bitti"
+
+
+@pytest.mark.parametrize(
+    "text", ["tr33 0006 1005 1978 6457 8413 26", "TR33-0006-1005-1978-6457-8413-26"]
+)
+def test_iban_lowercase_and_dashed(text: str) -> None:
+    assert RuleRedactor().redact(f"iban {text} son").text == "iban [IBAN] son"
+
+
+@pytest.mark.parametrize(
+    "text", ["2026", "v2.5.0", "PR #19", "123456", "12345678901", "sürüm 2.5.0 çıktı"]
+)
+def test_negatives_unchanged(text: str) -> None:
+    r = RuleRedactor().redact(text)
+    assert r.text == text
+    assert sum(r.counts.values()) == 0
+
+
+def test_allow_list_requires_every_token() -> None:
+    red = RuleRedactor([r"\bAyşe\s+\w+", r"\bArgus\b"], allow_list=["Argus"])
+    assert red.redact("Ayşe Argus").text == "[AD]"
+    assert red.redact("Ayşe Kargusoğlu").text == "[AD]"
+    assert red.redact("Argus").text == "Argus"
+    assert red.redact("ARGUS").text == "ARGUS"
+
+
+def test_counts_read_only() -> None:
+    r = RuleRedactor().redact("x")
+    with pytest.raises(TypeError):
+        r.counts["tckn"] = 5  # type: ignore[index]
