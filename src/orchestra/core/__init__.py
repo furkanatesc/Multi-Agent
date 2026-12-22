@@ -4,6 +4,7 @@ from src.orchestra.core.lifecycle import ALLOWED, TERMINAL, transition
 from src.orchestra.core.policy import (
     PER_ACTION_CATEGORIES,
     ActionCheck,
+    DenyReason,
     check_action,
     initial_status,
     needs_approval,
@@ -66,6 +67,7 @@ __all__ = [
     "ContractStatus",
     "ConversationId",
     "DecisionRecord",
+    "DenyReason",
     "IdGenerator",
     "InvalidTransition",
     "KnowledgeRepository",
