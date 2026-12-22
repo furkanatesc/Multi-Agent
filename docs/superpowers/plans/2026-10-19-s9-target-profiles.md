@@ -274,6 +274,8 @@ In this task the registry holds **only mobile**. A2 adds the other three.
 
 ## PR-B2 — Dashboard overview landing + trace tab (`feature/s9b2-overview-trace`, after PR-B merges)
 
+> **SUPERSEDED 2026-12-22:** not built. The user's real goal is cross-service agent orchestration. The overview and trace ideas move into `docs/superpowers/specs/2026-12-22-cross-service-orchestration-design.md` §7. Tasks B2–B4 below are kept for history only.
+
 > **Decision 2026-12-22 (user):** opening straight onto the prompt form "feels odd". The landing becomes an **overview**: summary tiles and recent runs. The prompt form moves behind a **+ NEW BUILD** button that opens a dialog. The user also noted that **no screen offers observability**, so each run gets a **03 TRACE** tab with a timestamped event timeline, per-node durations and costs, and a raw-event inspector. PR-C (real runs) is blocked on a valid API key, so PR-B2 runs first. All UI uses EVA-UI components and `--eu-*` tokens only.
 
 ### Task B2: Backend — timestamped events and richer run summaries
