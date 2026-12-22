@@ -268,7 +268,7 @@
   - `extend` updates the lease where it is claimed; if 0 rows change it raises `KeyError`.
   - `ack` deletes where it is claimed; if 0 rows change it raises `KeyError`.
   - `reap(now)` runs `DELETE … WHERE claimed_at IS NOT NULL AND lease_until <= :now RETURNING req_id`.
-- Produces `PgMemoryStore(session, dim: int = 384)`. `search` uses `embedding <=> :v` (cosine distance) and returns `score = 1 - distance`, with an optional `service` filter. A vector whose length differs from `dim` raises `ValueError` before any SQL runs.
+- Produces `PgMemoryStore(session, dim: int = 384)`. It also implements `delete_service(service) -> int` (Task 2 review M8). `search` uses `embedding <=> :v` (cosine distance) and returns `score = 1 - distance`, with an optional `service` filter. A vector whose length differs from `dim` raises `ValueError` before any SQL runs.
 
 - [ ] **Step 1: Write the contract tests** for both adapters:
   - the lease tests from Task 1;
@@ -351,7 +351,7 @@
   | Route | Behaviour |
   |---|---|
   | `GET /services`, `GET /nodes` | List. |
-  | `PATCH /services/{name}` | Body `{policy?, memory?}`. Upserts, then traces `service.updated` `{name, policy, memory, operator}`. |
+  | `PATCH /services/{name}` | Body `{policy?, memory?}`. Upserts, then traces `service.updated` `{name, policy, memory, operator}`. Switching memory to `exclude` also calls `uow.memory.forget_service(name)` (Task 2 review M8). |
   | `GET /requests?status=&service=&conversation_id=&limit=100` | Newest first. `service` matches from or to. `conversation_id` gives one thread. |
   | `GET /requests/{id}` | Request with its plan, reply, approvals and the trace for it. |
   | `POST /requests/{id}/decision` | Body `{verdict: "approve"\|"reject", note: str = "", step_index: int \| None}`. Calls `decide(..., operator=OPERATOR_NAME)`. |
