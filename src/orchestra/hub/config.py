@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Hashable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -27,6 +28,25 @@ from src.orchestra.core.usage import Budget, ModelPrice, PriceTable
 
 class ConfigError(Exception):
     """The hub configuration is missing or invalid; the hub must not start."""
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys at any level (PyYAML
+    silently keeps the last one)."""
+
+    def construct_mapping(
+        self, node: yaml.MappingNode, deep: bool = False
+    ) -> dict[Hashable, Any]:
+        seen: set[Hashable] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if isinstance(key, Hashable):
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"duplicate key '{key}'", key_node.start_mark
+                    )
+                seen.add(key)
+        return super().construct_mapping(node, deep)
 
 
 class _Strict(BaseModel):
@@ -116,9 +136,11 @@ def _reference_errors(cfg: OrchestraConfig) -> list[str]:
 def load_config(path: Path) -> OrchestraConfig:
     """Load and validate ``orchestra.yaml``; ConfigError names path and field."""
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
     except FileNotFoundError as exc:
         raise ConfigError(f"{path}: config file not found") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path}: must be UTF-8 ({exc})") from exc
     except OSError as exc:
         raise ConfigError(f"{path}: cannot read config file: {exc}") from exc
     except yaml.YAMLError as exc:

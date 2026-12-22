@@ -119,6 +119,28 @@ def test_non_mapping_yaml_raises(tmp_path: Path) -> None:
     _bad(tmp_path, "- just\n- a list\n")
 
 
+def test_non_utf8_file_raises(tmp_path: Path) -> None:
+    p = tmp_path / "orchestra.yaml"
+    p.write_bytes(VALID.encode("cp1254"))  # "ş" in the redaction pattern
+    with pytest.raises(ConfigError) as exc:
+        load_config(p)
+    assert str(p) in str(exc.value)
+    assert "must be UTF-8" in str(exc.value)
+
+
+def test_duplicate_top_level_key_raises(tmp_path: Path) -> None:
+    msg = _bad(tmp_path, VALID + "services: []\n")
+    assert "duplicate key 'services'" in msg
+    assert "line" in msg
+
+
+def test_duplicate_nested_key_raises(tmp_path: Path) -> None:
+    text = VALID.replace("budgets:\n", "budgets:\n  svc-a:\n    daily_tokens: 5\n")
+    msg = _bad(tmp_path, text)
+    assert "duplicate key 'svc-a'" in msg
+    assert "line" in msg
+
+
 def test_unknown_key_raises_naming_it(tmp_path: Path) -> None:
     msg = _bad(tmp_path, VALID.replace("    policy: automatic", "    polcy: automatic"))
     assert "polcy" in msg
@@ -182,6 +204,6 @@ def test_embed_dim_matches_migration() -> None:
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
 
-    assert HubSettings().EMBED_DIM == 384
-    assert migration.EMBED_DIM == HubSettings().EMBED_DIM
-    assert models.EMBED_DIM == HubSettings().EMBED_DIM
+    assert HubSettings(_env_file=None).EMBED_DIM == 384
+    assert migration.EMBED_DIM == HubSettings(_env_file=None).EMBED_DIM
+    assert models.EMBED_DIM == HubSettings(_env_file=None).EMBED_DIM

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -23,7 +24,11 @@ from src.orchestra.adapters.postgres.knowledge import PgKnowledge
 from src.orchestra.adapters.postgres.memory_store import PgMemoryStore
 from src.orchestra.adapters.postgres.models import EMBED_DIM
 from src.orchestra.adapters.postgres.queue import PgQueue
-from src.orchestra.adapters.postgres.registry import PgServiceRegistry
+from src.orchestra.adapters.postgres.registry import (
+    PgServiceRegistry,
+    insert_missing_node,
+    insert_missing_service,
+)
 from src.orchestra.adapters.postgres.requests import PgRequests
 from src.orchestra.adapters.postgres.trace import PgTrace
 from src.orchestra.adapters.postgres.usage import PgUsageLedger
@@ -32,7 +37,16 @@ from src.orchestra.adapters.system import InboxApprovalChannel, SystemClock, Uui
 from src.orchestra.core.memory import Embedder, MemoryService
 from src.orchestra.core.ports import Clock
 from src.orchestra.core.service import OrchestrationService
-from src.orchestra.core.types import ConcurrentUpdate, Node, Service, ServiceName
+from src.orchestra.core.types import (
+    ConcurrentUpdate,
+    Node,
+    Reply,
+    Request,
+    RequestId,
+    RequestStatus,
+    Service,
+    ServiceName,
+)
 from src.orchestra.core.usage import Budget, PriceTable
 from src.orchestra.hub.config import (
     ConfigError,
@@ -57,6 +71,18 @@ class SweepReport:
     failed: int
 
 
+class RequestReader(Protocol):
+    """Read-only view of the unit of work's request repository: only
+    OrchestrationService writes requests (every write is traced)."""
+
+    def get(self, id: RequestId) -> Request | None: ...  # noqa: A002
+    def list(self, status: RequestStatus | None = None) -> list[Request]: ...
+    def get_reply(self, id: RequestId) -> Reply | None: ...  # noqa: A002
+    def by_idempotency_key(
+        self, from_service: ServiceName, key: str
+    ) -> Request | None: ...
+
+
 @dataclass(frozen=True)
 class UnitOfWork:
     """Everything here shares one Session; do not keep it past the block."""
@@ -64,7 +90,7 @@ class UnitOfWork:
     orchestration: OrchestrationService
     memory: MemoryService
     trace: PgTrace
-    requests: PgRequests
+    requests: RequestReader  # the same PgRequests instance the service uses
 
 
 class Hub:
@@ -96,6 +122,9 @@ class Hub:
     def seed(self) -> SeedReport:
         """Insert missing nodes and services; never overwrite (R3).
 
+        Inserts use ON CONFLICT DO NOTHING, so a row written by a concurrent
+        seeder or dashboard toggle is kept, even after this method read it.
+
         Existing rows that differ from the YAML are reported as drifted: the
         dashboard owns policy and memory toggles after the first seed.
         """
@@ -103,18 +132,24 @@ class Hub:
         with Session(self.engine) as session, session.begin():
             registry = PgServiceRegistry(session)
             for node in self.nodes:
-                stored_node = registry.get_node(node.name)
-                if stored_node is None:
-                    registry.upsert_node(node)
+                if insert_missing_node(session, node):
                     report.inserted.append(f"node:{node.name}")
-                elif (stored_node.os, stored_node.billing) != (node.os, node.billing):
+                    continue
+                stored_node = registry.get_node(node.name)
+                if stored_node is not None and (
+                    stored_node.os,
+                    stored_node.billing,
+                ) != (
+                    node.os,
+                    node.billing,
+                ):
                     report.drifted.append(f"node:{node.name}")
             for service in self.services:
-                stored = registry.get(service.name)
-                if stored is None:
-                    registry.upsert(service)
+                if insert_missing_service(session, service):
                     report.inserted.append(f"service:{service.name}")
-                elif stored != service:
+                    continue
+                stored = registry.get(service.name)
+                if stored is not None and stored != service:
                     report.drifted.append(f"service:{service.name}")
         for entry in report.drifted:
             logger.warning("orchestra.seed_drift", entry=entry)

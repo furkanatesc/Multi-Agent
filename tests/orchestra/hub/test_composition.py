@@ -43,6 +43,7 @@ nodes:
 services:
   - {name: svc-a, node: node-1, path: /srv/svc-a, policy: automatic}
   - {name: svc-b, node: node-1, path: /srv/svc-b, policy: automatic}
+  - {name: svc-c, node: node-1, path: /srv/svc-c, policy: approved}
 prices: {version: "test", models: {}}
 """
 
@@ -52,7 +53,7 @@ def _settings(tmp_path: Path, **overrides: object) -> HubSettings:
     path.write_text(YAML, encoding="utf-8")
     fields: dict[str, object] = {"CONFIG_PATH": path, "EMBEDDER": "hash"}
     fields.update(overrides)
-    return HubSettings(**fields)  # type: ignore[arg-type]
+    return HubSettings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
 def _hub(engine: Engine, tmp_path: Path, clock: FixedClock | None = None) -> Hub:
@@ -129,12 +130,51 @@ def test_build_hub_hash_embedder(tmp_path: Path) -> None:
 
 
 @integration
+def test_seed_keeps_row_inserted_after_its_read(
+    pg_committing_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row toggled (or seeded) by someone else between the read and the
+    insert is never overwritten."""
+    hub = build_hub(_settings(tmp_path), pg_committing_engine)
+    hub.seed()
+    with Session(pg_committing_engine) as s:
+        reg = PgServiceRegistry(s)
+        svc = reg.get("svc-a")
+        assert svc is not None
+        reg.upsert(replace(svc, policy=Policy.APPROVED))
+        s.commit()
+
+    monkeypatch.setattr(PgServiceRegistry, "get", lambda self, name: None)  # stale
+    report = hub.seed()
+
+    assert "service:svc-a" not in report.inserted
+    monkeypatch.undo()
+    with Session(pg_committing_engine) as s:
+        kept = PgServiceRegistry(s).get("svc-a")
+        assert kept is not None
+        assert kept.policy is Policy.APPROVED
+
+
+def test_uow_requests_view_is_read_only() -> None:
+    from src.orchestra.hub.composition import RequestReader, UnitOfWork
+
+    assert UnitOfWork.__annotations__["requests"] in ("RequestReader", RequestReader)
+    members = {m for m in vars(RequestReader) if not m.startswith("_")}
+    assert members == {"get", "list", "get_reply", "by_idempotency_key"}
+
+
+@integration
 def test_seed_inserts_missing_only(
     pg_committing_engine: Engine, tmp_path: Path
 ) -> None:
     hub = build_hub(_settings(tmp_path), pg_committing_engine)
     first = hub.seed()
-    assert first.inserted == ["node:node-1", "service:svc-a", "service:svc-b"]
+    assert first.inserted == [
+        "node:node-1",
+        "service:svc-a",
+        "service:svc-b",
+        "service:svc-c",
+    ]
     assert first.drifted == []
 
     with Session(pg_committing_engine) as s:
@@ -268,11 +308,43 @@ def test_sweep_logs_concurrent_update(
 ) -> None:
     hub = _hub(pg_committing_engine, tmp_path)
 
-    def lost(self: OrchestrationService) -> list[object]:
-        raise ConcurrentUpdate("req_x")
+    clock = FixedClock(T0)
+    hub = _hub(pg_committing_engine, tmp_path, clock=clock)
+    with hub.unit_of_work() as uow:
+        req = uow.orchestration.submit(
+            from_service="svc-a",
+            to_service="svc-c",
+            kind=RequestKind.CHANGE,
+            body="degistir",
+            idempotency_key="k1",
+        )
+    with hub.unit_of_work() as uow:
+        assert uow.orchestration.claim("node-1") is not None  # PLANNING
+        uow.orchestration.attach_plan(req.id, [], "none")
+    queued_id = _submit(hub, key="k2")
+    clock.advance(timedelta(hours=25))
+    expired_first: list[int] = []
+    real_expire = OrchestrationService.expire_overdue
 
-    monkeypatch.setattr(OrchestrationService, "expire_overdue", lost)
+    def expire_then_count(self: OrchestrationService) -> list[object]:
+        out = real_expire(self)
+        expired_first.append(len(out))
+        return list(out)
+
+    def lost(self: OrchestrationService) -> list[object]:
+        raise ConcurrentUpdate("req_x")  # another hub won, after the expiry wrote
+
+    monkeypatch.setattr(OrchestrationService, "expire_overdue", expire_then_count)
+    monkeypatch.setattr(OrchestrationService, "reap_stalled", lost)
     assert hub.sweep() == SweepReport(expired=0, failed=0)
+
+    assert expired_first == [2]  # the expiry did write before the conflict
+    with Session(pg_committing_engine) as s:
+        reqs = PgRequests(s)
+        awaiting, queued = reqs.get(req.id), reqs.get(queued_id)
+        assert awaiting is not None
+        assert awaiting.status is RequestStatus.AWAITING_APPROVAL
+        assert queued is not None and queued.status is RequestStatus.QUEUED
 
 
 @integration

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from sqlalchemy import select
+from sqlalchemy import Table, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from src.orchestra.adapters.postgres._mapping import utc_or_none
@@ -92,6 +93,34 @@ class PgServiceRegistry:
     def upsert_node(self, node: Node) -> None:
         self._s.merge(node_to_row(node))
         self._s.flush()
+
+
+def _insert_missing(session: Session, row: NodeRow | ServiceRow) -> bool:
+    """INSERT ... ON CONFLICT (name) DO NOTHING; True if a row was inserted.
+
+    Seeding uses this so a row written concurrently is never overwritten.
+    """
+    table = cast(Table, row.__table__)
+    values = {
+        c.key: getattr(row, c.key)
+        for c in table.columns
+        if getattr(row, c.key) is not None
+    }
+    stmt = (
+        pg_insert(table)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=["name"])
+        .returning(table.c.name)
+    )
+    return session.execute(stmt).scalar_one_or_none() is not None
+
+
+def insert_missing_node(session: Session, node: Node) -> bool:
+    return _insert_missing(session, node_to_row(node))
+
+
+def insert_missing_service(session: Session, service: Service) -> bool:
+    return _insert_missing(session, service_to_row(service))
 
 
 if TYPE_CHECKING:
