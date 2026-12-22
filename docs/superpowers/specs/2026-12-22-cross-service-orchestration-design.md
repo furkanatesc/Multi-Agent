@@ -1,6 +1,6 @@
 # Cross-Service Agent Orchestration — Design
 
-> **Status:** draft for user approval (2026-12-22). Approach **B** was chosen by the user. Builder-check questions were answered by the user on 2026-12-22 (§11).
+> **Status:** approved by the user on 2026-12-22. P0 core is implemented on `feature/orch-p0-core`. Approach **B** was chosen by the user. Builder-check questions were answered by the user on 2026-12-22 (§11).
 > **Supersedes:** the PR-B2 "overview + trace" plan (S9 plan, 2026-12-22). Its overview and trace ideas become part of this design (§7). S9 PR-C (real runs of the build pipeline) is unaffected.
 
 ## 1. Intent
@@ -108,7 +108,7 @@ Everything external is a **port**: a `typing.Protocol` in the core. One or more 
 | `MessageQueue` | Durable request queue, at-least-once with idempotency keys | Postgres `SKIP LOCKED` + `LISTEN/NOTIFY` | Redis Streams, RabbitMQ |
 | `TraceStore` | Append-only trace events | Postgres | ClickHouse, OpenTelemetry exporter |
 | `MemoryStore` | Embed, store and search knowledge | Postgres + pgvector | Qdrant, other vector DBs |
-| `Embedder` | Text → vector | Configurable embedding provider | Local model |
+| `Embedder` | Text → vector | Local CPU model, multilingual with Turkish support (§6.5) | An API embedding provider, if policy ever allows it |
 | `Redactor` | Strip personal/patient data before memory or off-host trace | Rule-based (Turkish ID numbers, phone numbers, names from configured patterns) + allow-list | ML-based PII detection |
 | `ServiceRegistry` | Services, their nodes, folders, docs, policies | Postgres table, seeded from a YAML file | Service discovery, Argus inventory |
 | `ApprovalChannel` | Notify the operator and collect decisions | Dashboard inbox | WhatsApp/SMS via YasamBildirim, mobile push |
@@ -158,7 +158,7 @@ On every node, agents get an MCP server, `orchestrator`, configured at user scop
 | `notify(service, message)` | notify | always allowed, no reply expected |
 | `handoff(service, task, summary)` | handoff | treated as `change` |
 | `search_memory(query, service?)` | read | always allowed |
-| `record_decision(scope, text)` / `propose_contract(parties, text)` | write-to-memory | allowed. A contract becomes `agreed` only when every party confirms |
+| `record_decision(scope, text)` / `propose_contract(parties, text)` | write-to-memory | allowed. Party agents can endorse a contract. It becomes `agreed` only when the operator approves it (§11) |
 
 The `kind` comes from **which tool** was called, not from the message text. This is how the anti-goal "an agent decides its own read-only status" is avoided.
 

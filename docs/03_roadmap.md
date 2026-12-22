@@ -336,7 +336,7 @@ Multi-Agent/
 
 | Faz | Kapsam | Durum |
 |-----|--------|-------|
-| P0 Core | Saf çekirdek: domain, yaşam döngüsü, plan/aksiyon onayı, bütçe, kontrat & karar, in-memory adapter'lar | ✅ Tamamlandı |
+| P0 Core | Saf çekirdek: domain, yaşam döngüsü, plan/aksiyon onayı, bütçe, kontrat & karar, in-memory adapter'lar | 🔄 PR açık (merge bekliyor) |
 | P1 Hub | Postgres adapter'ları (koşullu update + unit of work), pgvector `MemoryStore` + yerel `Embedder`, `Redactor`, FastAPI hub API + WS | ⏳ Planlı |
 | P2 Node | Windows node daemon, `NodeTransport`, `AgentRuntime`, worktree yaşam döngüsü, `escalate_to_plan` | ⏳ Planlı |
 | P3 Dashboard | Servis haritası, konuşma/trace, onaylar, politika, kullanım, hafıza araması (EVA-UI `modern`) | ⏳ Planlı |
