@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import pytest
+
+from src.orchestra.adapters.memory import (
+    FixedClock,
+    InMemoryKnowledge,
+    InMemoryQueue,
+    InMemoryRegistry,
+    InMemoryRequests,
+    InMemoryTrace,
+    InMemoryUsageLedger,
+    RecordingApprovalChannel,
+    SequentialIds,
+)
+from src.orchestra.core import (
+    ApprovalSubject,
+    ContractStatus,
+    InvalidTransition,
+    ModelPrice,
+    Node,
+    OrchestraError,
+    OrchestrationService,
+    PriceTable,
+    Service,
+    UnknownService,
+    Verdict,
+)
+from tests.orchestra import T0
+
+
+class Env:
+    def __init__(self) -> None:
+        registry = InMemoryRegistry()
+        for name in ("a", "b", "c"):
+            registry.upsert(Service(name, node="n1", path=f"/{name}"))
+        registry.upsert_node(Node("n1", os="linux"))
+        self.requests = InMemoryRequests()
+        self.knowledge = InMemoryKnowledge()
+        self.trace = InMemoryTrace()
+        self.approvals = RecordingApprovalChannel()
+        self.svc = OrchestrationService(
+            registry=registry,
+            requests=self.requests,
+            queue=InMemoryQueue(),
+            trace=self.trace,
+            approvals=self.approvals,
+            knowledge=self.knowledge,
+            ledger=InMemoryUsageLedger(),
+            prices=PriceTable(version="v1", models={"m": ModelPrice(3.0, 15.0, 0.3)}),
+            budgets={},
+            clock=FixedClock(T0),
+            ids=SequentialIds(),
+        )
+
+
+@pytest.fixture
+def env() -> Env:
+    return Env()
+
+
+def test_contract_needs_operator_approval_even_when_all_parties_endorse(
+    env: Env,
+) -> None:
+    c = env.svc.propose_contract(
+        name="api", parties=("a", "b"), text="v1", proposer="a"
+    )
+    assert c.status is ContractStatus.PROPOSED
+    assert c.endorsed_by == {"a"}
+    assert env.approvals.contracts == [c]
+    done = env.svc.endorse_contract(c.id, "b")
+    assert done.status is ContractStatus.PROPOSED
+    assert done.endorsed_by == {"a", "b"}
+    assert env.svc.binding_contracts("a") == []
+    assert [e.type for e in env.trace.list(c.id)] == [
+        "contract.proposed",
+        "contract.endorsed",
+    ]
+
+
+def test_approve_agrees_and_supersedes_previous_version(env: Env) -> None:
+    v1 = env.svc.propose_contract(
+        name="api", parties=("a", "b"), text="v1", proposer="a"
+    )
+    env.svc.decide_contract(v1.id, Verdict.APPROVE)
+    v2 = env.svc.propose_contract(
+        name="api",
+        parties=("a", "b"),
+        text="v2",
+        proposer="b",
+        source_request_ids=("req-1",),
+    )
+    other = env.svc.propose_contract(
+        name="other", parties=("a", "c"), text="x", proposer="c"
+    )
+    env.svc.decide_contract(other.id, Verdict.APPROVE)
+    assert v1.version == 1 and v2.version == 2
+    assert v2.source_request_ids == ("req-1",)
+    agreed = env.svc.decide_contract(v2.id, Verdict.APPROVE, note="ok")
+    assert agreed.status is ContractStatus.AGREED
+    assert [c.id for c in env.svc.binding_contracts("a")] == [agreed.id, other.id]
+    assert env.svc.binding_contracts("b") == [agreed]
+    old = env.knowledge.get_contract(v1.id)
+    assert old is not None and old.status is ContractStatus.SUPERSEDED
+    approval = env.requests.approvals_for(v2.id)[0]
+    assert approval.subject is ApprovalSubject.CONTRACT
+    assert approval.verdict is Verdict.APPROVE and approval.note == "ok"
+    types = [e.type for e in env.trace.list(v1.id)]
+    assert types == ["contract.proposed", "contract.decided"]
+
+
+def test_reject_supersedes_and_keeps_previous_agreed(env: Env) -> None:
+    v1 = env.svc.propose_contract(name="n", parties=("a", "b"), text="1", proposer="a")
+    env.svc.decide_contract(v1.id, Verdict.APPROVE)
+    v2 = env.svc.propose_contract(name="n", parties=("a", "b"), text="2", proposer="a")
+    rejected = env.svc.decide_contract(v2.id, Verdict.REJECT)
+    assert rejected.status is ContractStatus.SUPERSEDED
+    assert [c.id for c in env.svc.binding_contracts("b")] == [v1.id]
+
+
+def test_non_party_cannot_endorse_and_proposer_must_be_party(env: Env) -> None:
+    c = env.svc.propose_contract(name="n", parties=("a", "b"), text="t", proposer="a")
+    with pytest.raises(OrchestraError, match="not_a_party"):
+        env.svc.endorse_contract(c.id, "c")
+    with pytest.raises(OrchestraError, match="not_a_party"):
+        env.svc.propose_contract(name="n", parties=("a", "b"), text="t", proposer="c")
+    with pytest.raises(UnknownService):
+        env.svc.propose_contract(name="n", parties=("a", "zz"), text="t", proposer="a")
+
+
+def test_decide_twice_raises(env: Env) -> None:
+    c = env.svc.propose_contract(name="n", parties=("a", "b"), text="t", proposer="a")
+    env.svc.decide_contract(c.id, Verdict.APPROVE)
+    with pytest.raises(InvalidTransition):
+        env.svc.decide_contract(c.id, Verdict.REJECT)
+    assert len(env.requests.approvals_for(c.id)) == 1
+
+
+def test_unknown_contract_raises(env: Env) -> None:
+    with pytest.raises(OrchestraError, match="unknown_contract"):
+        env.svc.decide_contract("nope", Verdict.APPROVE)
+
+
+def test_record_decision_traced(env: Env) -> None:
+    d = env.svc.record_decision(scope="api", text="use REST", source="req-1")
+    assert (d.scope, d.text, d.source, d.created_at) == ("api", "use REST", "req-1", T0)
+    ev = env.trace.list(d.id)
+    assert [e.type for e in ev] == ["decision.recorded"]
+    assert ev[0].payload["scope"] == "api"

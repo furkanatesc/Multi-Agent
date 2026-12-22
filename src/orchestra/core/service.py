@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
+from src.orchestra.core.knowledge import KnowledgeService
 from src.orchestra.core.lifecycle import transition
 from src.orchestra.core.policy import (
     PER_ACTION_CATEGORIES,
@@ -28,6 +29,8 @@ from src.orchestra.core.types import (
     Approval,
     ApprovalSubject,
     BillingMode,
+    Contract,
+    DecisionRecord,
     InvalidTransition,
     NodeName,
     OrchestraError,
@@ -84,12 +87,20 @@ class OrchestrationService:
         self._queue = queue
         self._trace = trace
         self._approvals = approvals
-        self._knowledge = knowledge
         self._ledger = ledger
         self._prices = prices
         self._budgets = budgets
         self._clock = clock
         self._ids = ids
+        self._knowledge_service = KnowledgeService(
+            registry=registry,
+            knowledge=knowledge,
+            requests=requests,
+            trace=trace,
+            approvals=approvals,
+            clock=clock,
+            ids=ids,
+        )
 
     # -- submission -------------------------------------------------------
 
@@ -330,6 +341,41 @@ class OrchestrationService:
                     self._emit("request.expired", moved, {})
                     expired.append(moved)
         return expired
+
+    # -- contracts and decisions (delegated to KnowledgeService) ----------------
+
+    def propose_contract(
+        self,
+        *,
+        name: str,
+        parties: Sequence[ServiceName],
+        text: str,
+        proposer: ServiceName,
+        source_request_ids: Sequence[RequestId] = (),
+    ) -> Contract:
+        return self._knowledge_service.propose_contract(
+            name=name,
+            parties=parties,
+            text=text,
+            proposer=proposer,
+            source_request_ids=source_request_ids,
+        )
+
+    def endorse_contract(self, contract_id: str, service: ServiceName) -> Contract:
+        return self._knowledge_service.endorse_contract(contract_id, service)
+
+    def decide_contract(
+        self, contract_id: str, verdict: Verdict, note: str = ""
+    ) -> Contract:
+        return self._knowledge_service.decide_contract(contract_id, verdict, note)
+
+    def binding_contracts(self, service: ServiceName) -> list[Contract]:
+        return self._knowledge_service.binding_contracts(service)
+
+    def record_decision(self, *, scope: str, text: str, source: str) -> DecisionRecord:
+        return self._knowledge_service.record_decision(
+            scope=scope, text=text, source=source
+        )
 
     # -- helpers --------------------------------------------------------------
 

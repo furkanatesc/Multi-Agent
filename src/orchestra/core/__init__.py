@@ -1,5 +1,6 @@
 """Orchestra pure core: stdlib-only domain types and logic."""
 
+from src.orchestra.core.knowledge import KnowledgeService
 from src.orchestra.core.lifecycle import ALLOWED, TERMINAL, transition
 from src.orchestra.core.policy import (
     PER_ACTION_CATEGORIES,
@@ -82,6 +83,7 @@ __all__ = [
     "IdGenerator",
     "InvalidTransition",
     "KnowledgeRepository",
+    "KnowledgeService",
     "MAX_CHAIN_DEPTH",
     "MemoryScope",
     "MessageQueue",
