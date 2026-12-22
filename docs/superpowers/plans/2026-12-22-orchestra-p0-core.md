@@ -353,7 +353,7 @@ Build requests in tests with a local helper `make_request(**overrides) -> Reques
 
 ## Follow-on plans (written after P0 merges, one per phase, from the same spec)
 
-- **P1 Hub:** Postgres adapters for `RequestRepository`, `MessageQueue` (`SKIP LOCKED` + `LISTEN/NOTIFY`), `TraceStore`, `ServiceRegistry` (seeded from YAML), `KnowledgeRepository` and `UsageLedger`; Alembic migrations; pgvector `MemoryStore` with a local `Embedder`; rule-based `Redactor`; FastAPI hub API + WS.
+- **P1 Hub:** *Required (Task 5 review):* the service reads, checks, then writes. Postgres adapters must use conditional updates (`UPDATE … WHERE id=? AND status=?`) or row locks, and each `OrchestrationService` mutating method (notably `complete`: request update, reply and ledger) must run as one transaction (unit of work). Postgres adapters for `RequestRepository`, `MessageQueue` (`SKIP LOCKED` + `LISTEN/NOTIFY`), `TraceStore`, `ServiceRegistry` (seeded from YAML), `KnowledgeRepository` and `UsageLedger`; Alembic migrations; pgvector `MemoryStore` with a local `Embedder`; rule-based `Redactor`; FastAPI hub API + WS.
 - **P2 Node:** Windows node daemon, `NodeTransport` (HTTPS/WS + node token), `AgentRuntime` (Agent SDK, with a CLI fallback for subscription logins) enforcing `check_action` through permission callbacks, worktree lifecycle (`WORKTREE_TTL`), `orchestrator` MCP server, transition hook for native `SendMessage`.
 - **P3 Dashboard:** services map, conversations/trace, approvals (plan, action and contract), services/policy toggles, usage, memory search (EVA-UI `modern`).
 - **P4 Pilot:** Argus, YasamBildirim and YasamPanel on the hospital PC; then Linux-Server and the pano repos.
