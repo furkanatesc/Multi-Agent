@@ -1,6 +1,13 @@
 """Orchestra pure core: stdlib-only domain types and logic."""
 
 from src.orchestra.core.lifecycle import ALLOWED, TERMINAL, transition
+from src.orchestra.core.policy import (
+    PER_ACTION_CATEGORIES,
+    ActionCheck,
+    check_action,
+    initial_status,
+    needs_approval,
+)
 from src.orchestra.core.ports import (
     ApprovalChannel,
     Clock,
@@ -49,6 +56,7 @@ from src.orchestra.core.types import (
 __all__ = [
     "ALLOWED",
     "APPROVAL_TTL",
+    "ActionCheck",
     "Approval",
     "ApprovalChannel",
     "ApprovalSubject",
@@ -67,6 +75,7 @@ __all__ = [
     "Node",
     "NodeName",
     "OrchestraError",
+    "PER_ACTION_CATEGORIES",
     "Plan",
     "PlanRequired",
     "PlanStep",
@@ -89,5 +98,8 @@ __all__ = [
     "UsageLedger",
     "Verdict",
     "WORKTREE_TTL",
+    "check_action",
+    "initial_status",
+    "needs_approval",
     "transition",
 ]
