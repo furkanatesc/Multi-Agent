@@ -54,6 +54,7 @@ from src.orchestra.hub.config import (
     load_config,
     to_domain,
 )
+from src.orchestra.hub.queries import HubQueries
 from src.orchestra.hub.settings import HubSettings
 
 
@@ -91,6 +92,9 @@ class UnitOfWork:
     memory: MemoryService
     trace: PgTrace
     requests: RequestReader  # the same PgRequests instance the service uses
+    # Writes only the operator's policy/memory toggle (PATCH /services), traced.
+    registry: PgServiceRegistry
+    queries: HubQueries  # read-only lists and dashboard aggregates
 
 
 class Hub:
@@ -188,7 +192,14 @@ class Hub:
             clock=self.clock,
             ids=self._ids,
         )
-        return UnitOfWork(orchestration, memory, trace, requests)
+        return UnitOfWork(
+            orchestration=orchestration,
+            memory=memory,
+            trace=trace,
+            requests=requests,
+            registry=registry,
+            queries=HubQueries(session),
+        )
 
     def sweep(self) -> SweepReport:
         """Expire overdue and fail stalled requests in one unit of work.

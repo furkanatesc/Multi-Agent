@@ -8,6 +8,18 @@ This file is updated at every **sprint & PR closure**.
 
 ## [Unreleased]
 
+#### Added (Orchestra P1 hub)
+
+- Core contract changes: every approval records its `operator`; a separate `ApprovalStore` port; idempotency keys scoped per sender; `ConcurrentUpdate` (`concurrent_update`); queue leases (`QUEUE_LEASE = 10 min`) with `heartbeat`, and a lease that runs out fails the request with `lease_expired` instead of re-running it.
+- Shared memory: `MemoryService` (redact, chunk 1000/150, embed, store, search with `k = 5` by default), a rule-based Turkish PII `RuleRedactor` (TCKN, phone, e-mail, IBAN and configured names) that always runs before a memory write, `memory: exclude` services are never stored, and `forget_service` purges a service.
+- Postgres schema: migration `003_orchestra` (`orchestra_*` tables, `CREATE EXTENSION vector`, `vector(384)`); the compose image is now `pgvector/pgvector:pg16` and the host port can move with `POSTGRES_PORT`.
+- Postgres adapters for every port, passing the same contract tests as the in-memory ones: requests with optimistic concurrency (`version` column), a `FOR UPDATE SKIP LOCKED` queue with exact FIFO and leases, a pgvector memory store, the trace (`NOTIFY orchestra_trace`) and the usage ledger.
+- Hub composition root: `orchestra.yaml` (nodes, services, budgets, prices, redaction; see `orchestra.example.yaml`) validated at startup (`ConfigError` names the bad field), `HubSettings` (`ORCHESTRA_*`), seeding that never overwrites dashboard toggles, one unit of work per call, a sweeper (expire overdue, fail stalled) and a local multilingual embedder (`fastembed`, extra `[embed]`).
+- Operator and dashboard API at `/api/orchestra`, mounted only when `ORCHESTRA_ENABLED=true`: services (PATCH policy/memory, traced as `service.updated`; switching memory to `exclude` purges it), nodes, requests (filters, detail with plan, reply, approvals and trace), request decision and cancel, contracts and their decision, decisions, usage per service/day and per pair, memory search (the query is redacted) and an overview (tiles, 24 h edges, services by node). The sweeper runs every `ORCHESTRA_SWEEP_SECONDS` for the app's lifetime.
+- Security: every route needs `Authorization: Bearer <ORCHESTRA_OPERATOR_TOKEN>` (constant-time compare); an empty token fails closed with 503 `operator_token_not_configured`. The operator on approvals is always `ORCHESTRA_OPERATOR_NAME`; request bodies forbid unknown fields, so a body `operator` is a 422. Unknown request/contract/service → 404; invalid transitions and lost updates → 409.
+- `WS /api/orchestra/stream`: first frame `{"type":"auth","token":…}` within 5 s (else close 4401, before any event; 4503 with no token configured), then `{"type":"subscribe","after_seq":…}` and trace events in `seq` order, polled every `ORCHESTRA_WS_POLL_SECONDS` (4400 on a malformed subscribe frame). Reconnecting with the last seen `seq` misses nothing and repeats nothing.
+- Orchestra integration tests use only `ORCHESTRA_TEST_DATABASE_URL` (a disposable database: the harness truncates and downgrades it) and skip without it.
+
 #### Added (Orchestra P0 — cross-service orchestration core)
 
 - New `src/orchestra/` package: a pure, stdlib-only core (enforced by a purity test) for orchestrating agents across services, with in-memory adapters for tests. No hub, node or UI yet (those are P1–P3).
