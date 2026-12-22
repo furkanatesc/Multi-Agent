@@ -263,7 +263,7 @@
 
 **Interfaces:**
 - Produces `PgQueue(session, lease: timedelta = QUEUE_LEASE)`:
-  - `enqueue` upserts a row with `enqueued_at = now()` and issues `pg_notify('orchestra_queue', node)`.
+  - `enqueue` inserts a row (`ON CONFLICT DO NOTHING`; an id already present raises `ValueError`) and issues `pg_notify('orchestra_queue', node)`. Claims are ordered by an identity `seq` column, which is exact FIFO even within one transaction *(Task 5 review)*.
   - `claim(node, now)` uses a CTE: `SELECT req_id … WHERE node = :node AND claimed_at IS NULL ORDER BY enqueued_at, req_id LIMIT 1 FOR UPDATE SKIP LOCKED`, then `UPDATE` to set `claimed_at = :now` and `lease_until = :now + lease`.
   - `extend` updates the lease where it is claimed; if 0 rows change it raises `KeyError`.
   - `ack` deletes where it is claimed; if 0 rows change it raises `KeyError`.
@@ -403,6 +403,7 @@
   - node-facing endpoints over `NodeTransport` (R5);
   - a LISTEN consumer for `orchestra_queue`;
   - memory ingestion triggers (R6);
+  - memory search uses an exact cosine scan in P1 (deterministic order; fine at pilot volume). Switch to the HNSW index (`ORDER BY embedding <=> :v LIMIT k` with `hnsw.ef_search`) when the memory table grows past ~50k chunks (P1 Task 5 review M3);
   - **Required (P1 Task 4 review M6):** contract updates get optimistic concurrency (`version` column and conditional update) before agents can endorse contracts concurrently through the `orchestrator` tools;
   - the per-request cap (R2).
 - **P3 Dashboard:** consumes the P1 API (`/overview`, `/requests`, `/stream`, ...).
