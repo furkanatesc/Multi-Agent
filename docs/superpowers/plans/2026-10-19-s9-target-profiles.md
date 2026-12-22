@@ -272,7 +272,89 @@ In this task the registry holds **only mobile**. A2 adds the other three.
 
 ---
 
-## PR-C — Real-run validation (`feature/s9c-real-runs`, after PR-B merges)
+## PR-B2 — Dashboard overview landing + trace tab (`feature/s9b2-overview-trace`, after PR-B merges)
+
+> **Decision 2026-12-22 (user):** opening straight onto the prompt form "feels odd". The landing becomes an **overview**: summary tiles and recent runs. The prompt form moves behind a **+ NEW BUILD** button that opens a dialog. The user also noted that **no screen offers observability**, so each run gets a **03 TRACE** tab with a timestamped event timeline, per-node durations and costs, and a raw-event inspector. PR-C (real runs) is blocked on a valid API key, so PR-B2 runs first. All UI uses EVA-UI components and `--eu-*` tokens only.
+
+### Task B2: Backend — timestamped events and richer run summaries
+
+**Files:**
+- Modify: `src/api/run_manager.py`, `tests/test_api*.py` (or the existing run-manager test module), `CHANGELOG.md`
+
+**Interfaces:**
+- `RunManager.append` stamps every event before storing it. The stamp adds `seq` (int, 0-based position in `record.events`) and `ts` (ISO-8601 UTC with milliseconds and a `Z` suffix, e.g. `2026-12-22T10:15:30.123Z`). Keys the event already has are kept.
+- `RunRecord` gains three fields:
+  - `created_at`: same format as `ts`, set in `__init__`.
+  - `ended_at: str | None`: set to the current timestamp by `mark_closed`.
+  - `total_cost_usd: float`: starts at 0.0. `append` adds `event["state_delta"]["total_cost_usd"]` for every `node` event that carries one. The delta is the node's increment, because the state reducer is `operator.add`.
+- `summary()` adds `created_at`, `ended_at` and `total_cost_usd` (rounded to 6 decimals).
+- WS replay sends the stored (stamped) events unchanged. No new endpoint.
+
+- [ ] **Step 1:** TDD tests:
+  - Events get consecutive `seq` starting at 0 and a parseable `ts` in the format above.
+  - Cost accumulates over node events, and events without cost are ignored.
+  - `ended_at` is `None` until `mark_closed`, then set.
+  - `summary()` contains the three new keys.
+  - Existing API/WS tests still pass. Only mechanical updates are allowed where they compare exact event dicts.
+- [ ] **Step 2:** Implement. Full gate green.
+- [ ] **Step 3:** CHANGELOG `#### Added (Sprint 9 — PR-B2 — run observability data)`. Commit `feat(api): timestamp run events and expose cost/timing in run summaries`.
+
+### Task B3: Frontend — overview landing and NEW BUILD dialog
+
+**Files:**
+- Modify: `frontend/src/App.tsx`, `frontend/src/types.ts` (`RunSummary` + `created_at`, `ended_at`, `total_cost_usd`), `frontend/src/stores/projects.ts` (`clearActive()`), `frontend/src/components/dashboard/ProjectForm.tsx`, `frontend/src/index.css`
+- Create: `frontend/src/components/dashboard/Overview.tsx`, `frontend/src/components/dashboard/NewBuildDialog.tsx`
+
+**Behavior:**
+- **Sidebar:** title, an `◇ OVERVIEW` nav button (calls `clearActive()`, highlighted when `activeId === null`), the runs list. The form is no longer in the sidebar.
+- **Header row** of the main area, always visible: a **+ NEW BUILD** button that opens an EVA/`@ui-sdk/react` Dialog containing `ProjectForm`. A successful submit closes the dialog, and the new run becomes active (existing `start()` behavior). A failed submit keeps the dialog open and shows the error.
+- **Overview** shows when no run is selected:
+  - Four tiles: TOTAL RUNS; SUCCESS RATE, computed as completed ÷ terminal runs (completed + failed + rejected), shown as `—` when there are none; TOTAL COST in `$` with 4 decimals; AWAITING APPROVAL, the count of `awaiting_hitl`.
+  - Runs by profile, as an EVA bar chart (or Level Bars).
+  - A recent-runs table, newest first by `created_at`, with columns profile badge, prompt (ellipsis), status plate, cost, started (local time). Clicking a row selects the run.
+- Empty state, when there are no runs: tiles show 0 or `—`, the table area reads "No runs yet — start one with + NEW BUILD".
+- The overview refreshes its run list on mount and every 5 s while visible (`refreshList`).
+
+- [ ] **Step 1:** Implement. `npm run build` green.
+- [ ] **Step 2:** Controller browser check:
+  - Overview with 0 runs, then with several runs (demo).
+  - The dialog opens, submits and closes, and the run streams.
+  - OVERVIEW returns to the landing.
+  - No console errors.
+- [ ] **Step 3:** CHANGELOG `#### Changed (Sprint 9 — PR-B2 — overview landing)`. Commit `feat(frontend): overview landing and NEW BUILD dialog`.
+
+### Task B4: Frontend — run TRACE tab (observability)
+
+**Files:**
+- Modify: `frontend/src/types.ts` (every `StreamEvent` may carry `seq?: number; ts?: string`), `frontend/src/stores/projects.ts` (keep the active run's raw `events: StreamEvent[]`, reset in `resetRunView`), `frontend/src/App.tsx` (third tab `03 TRACE`), `frontend/src/index.css`
+- Create: `frontend/src/components/dashboard/TraceView.tsx`, `frontend/src/lib/trace.ts` (pure derivation functions)
+
+**Behavior:**
+- **Summary strip:**
+  - started (local time), elapsed (`ended − started`, or live `now − started` while running);
+  - total cost;
+  - node steps;
+  - inner and outer loop counts (latest values seen in deltas);
+  - HITL wait, the sum of `hitl_resolved.ts − hitl_request.ts` per gate.
+- **Timeline table** with one row per event: `#seq`, time offset from the first event (`+12.3s`), type, node or gate, Δt since the previous event, cost Δ (node events), and key fields. Key fields are status, lint/test verdict, security score, iteration counts, decision and error.
+  - Rows of type `log` are hidden by default, behind filter chips ALL / NODES / HITL / LOGS / ERRORS. NODES is the default.
+  - Clicking a row expands its raw JSON (`<pre>`, mono).
+  - A node's duration is approximated as Δt since the previous event, because the graph emits node events on completion. Show this as a tooltip on the Δt header.
+- **Cost by node:** an EVA bar chart that sums cost Δ per node name. Hidden when the total cost is 0 (demo).
+- Events without `ts` (from an older backend) render with `—` for time fields and do not crash.
+- `lib/trace.ts` holds the pure derivations: `buildTimeline`, `summarize`, `costByNode`. The repo has no frontend test runner, so they are kept pure and typed. Adding Vitest is out of scope and recorded as deferred.
+
+- [ ] **Step 1:** Implement. `npm run build` green.
+- [ ] **Step 2:** Controller browser check:
+  - In a demo run, the TRACE tab shows a timeline with increasing `seq`, sensible offsets and Δt, and both HITL gates with wait times.
+  - The filter chips work, row expand shows JSON, and re-selecting a completed run replays an identical trace.
+  - No console errors.
+- [ ] **Step 3:** CHANGELOG `#### Added (Sprint 9 — PR-B2 — run trace tab)`. Commit `feat(frontend): run trace tab with event timeline`.
+- [ ] **Step 4:** Push + PR to develop (user allowed push/PR without asking, 2026-12-21). Merge = **user gate**.
+
+---
+
+## PR-C — Real-run validation (`feature/s9c-real-runs`, after PR-B2 merges)
 
 ### Task C1: One real run per profile
 
