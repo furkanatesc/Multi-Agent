@@ -1,0 +1,202 @@
+"""Composition root: wires the core to the Postgres adapters.
+
+One unit of work is one SQLAlchemy Session transaction per service call: it
+commits on a clean exit and rolls back as a whole on any exception. Adapters
+are built fresh for every unit of work (PgRequests remembers the row
+versions its own unit of work read).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
+
+from src.core.logging import logger
+from src.orchestra.adapters.embed import FastEmbedEmbedder
+from src.orchestra.adapters.memory import HashEmbedder
+from src.orchestra.adapters.postgres.approvals import PgApprovals
+from src.orchestra.adapters.postgres.knowledge import PgKnowledge
+from src.orchestra.adapters.postgres.memory_store import PgMemoryStore
+from src.orchestra.adapters.postgres.models import EMBED_DIM
+from src.orchestra.adapters.postgres.queue import PgQueue
+from src.orchestra.adapters.postgres.registry import PgServiceRegistry
+from src.orchestra.adapters.postgres.requests import PgRequests
+from src.orchestra.adapters.postgres.trace import PgTrace
+from src.orchestra.adapters.postgres.usage import PgUsageLedger
+from src.orchestra.adapters.redaction import RuleRedactor
+from src.orchestra.adapters.system import InboxApprovalChannel, SystemClock, UuidIds
+from src.orchestra.core.memory import Embedder, MemoryService
+from src.orchestra.core.ports import Clock
+from src.orchestra.core.service import OrchestrationService
+from src.orchestra.core.types import ConcurrentUpdate, Node, Service, ServiceName
+from src.orchestra.core.usage import Budget, PriceTable
+from src.orchestra.hub.config import (
+    ConfigError,
+    OrchestraConfig,
+    load_config,
+    to_domain,
+)
+from src.orchestra.hub.settings import HubSettings
+
+
+@dataclass(frozen=True)
+class SeedReport:
+    """Entries are ``node:<name>`` or ``service:<name>``."""
+
+    inserted: list[str] = field(default_factory=list)
+    drifted: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SweepReport:
+    expired: int
+    failed: int
+
+
+@dataclass(frozen=True)
+class UnitOfWork:
+    """Everything here shares one Session; do not keep it past the block."""
+
+    orchestration: OrchestrationService
+    memory: MemoryService
+    trace: PgTrace
+    requests: PgRequests
+
+
+class Hub:
+    """Built once per process by `build_hub`; opens units of work."""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        settings: HubSettings,
+        config: OrchestraConfig,
+        embedder: Embedder,
+        clock: Clock,
+    ) -> None:
+        nodes, services, budgets, prices, redactor = to_domain(config)
+        self.engine = engine
+        self.settings = settings
+        self.config = config
+        self.embedder = embedder
+        self.clock = clock
+        self.nodes: list[Node] = nodes
+        self.services: list[Service] = services
+        self.budgets: Mapping[ServiceName, Budget] = budgets
+        self.prices: PriceTable = prices
+        self.redactor: RuleRedactor = redactor
+        self._ids = UuidIds()
+        self._approvals = InboxApprovalChannel()
+
+    def seed(self) -> SeedReport:
+        """Insert missing nodes and services; never overwrite (R3).
+
+        Existing rows that differ from the YAML are reported as drifted: the
+        dashboard owns policy and memory toggles after the first seed.
+        """
+        report = SeedReport()
+        with Session(self.engine) as session, session.begin():
+            registry = PgServiceRegistry(session)
+            for node in self.nodes:
+                stored_node = registry.get_node(node.name)
+                if stored_node is None:
+                    registry.upsert_node(node)
+                    report.inserted.append(f"node:{node.name}")
+                elif (stored_node.os, stored_node.billing) != (node.os, node.billing):
+                    report.drifted.append(f"node:{node.name}")
+            for service in self.services:
+                stored = registry.get(service.name)
+                if stored is None:
+                    registry.upsert(service)
+                    report.inserted.append(f"service:{service.name}")
+                elif stored != service:
+                    report.drifted.append(f"service:{service.name}")
+        for entry in report.drifted:
+            logger.warning("orchestra.seed_drift", entry=entry)
+        logger.info("orchestra.seeded", inserted=len(report.inserted))
+        return report
+
+    @contextmanager
+    def unit_of_work(self) -> Iterator[UnitOfWork]:
+        with Session(self.engine) as session, session.begin():
+            yield self._compose(session)
+
+    def _compose(self, session: Session) -> UnitOfWork:
+        registry = PgServiceRegistry(session)
+        requests = PgRequests(session)
+        trace = PgTrace(session)
+        orchestration = OrchestrationService(
+            registry=registry,
+            requests=requests,
+            approval_store=PgApprovals(session),
+            queue=PgQueue(session),
+            trace=trace,
+            approvals=self._approvals,
+            knowledge=PgKnowledge(session),
+            ledger=PgUsageLedger(session),
+            prices=self.prices,
+            budgets=self.budgets,
+            clock=self.clock,
+            ids=self._ids,
+        )
+        memory = MemoryService(
+            registry=registry,
+            store=PgMemoryStore(session, self.embedder.dim),
+            embedder=self.embedder,
+            redactor=self.redactor,
+            trace=trace,
+            clock=self.clock,
+            ids=self._ids,
+        )
+        return UnitOfWork(orchestration, memory, trace, requests)
+
+    def sweep(self) -> SweepReport:
+        """Expire overdue and fail stalled requests in one unit of work.
+
+        A ConcurrentUpdate means another hub process won; it is logged and
+        the whole sweep is rolled back. Other errors propagate.
+        """
+        try:
+            with self.unit_of_work() as uow:
+                expired = uow.orchestration.expire_overdue()
+                failed = uow.orchestration.reap_stalled()
+        except ConcurrentUpdate:
+            logger.warning("orchestra.sweep_conflict")
+            return SweepReport(expired=0, failed=0)
+        report = SweepReport(expired=len(expired), failed=len(failed))
+        if report.expired or report.failed:
+            logger.info("orchestra.swept", expired=report.expired, failed=report.failed)
+        return report
+
+
+def _build_embedder(settings: HubSettings) -> Embedder:
+    if settings.EMBEDDER == "hash":
+        return HashEmbedder(settings.EMBED_DIM)
+    return FastEmbedEmbedder(settings.EMBED_MODEL, settings.EMBED_DIM)
+
+
+def build_hub(
+    settings: HubSettings, engine: Engine, *, clock: Clock | None = None
+) -> Hub:
+    """Load the config and build the hub; ConfigError if it must not start.
+
+    `clock` is for tests; the default is SystemClock.
+    """
+    config = load_config(settings.CONFIG_PATH)
+    if settings.EMBED_DIM != EMBED_DIM:
+        raise ConfigError(
+            f"EMBED_DIM is {settings.EMBED_DIM}, but migration 003_orchestra "
+            f"stores vector({EMBED_DIM})"
+        )
+    return Hub(
+        engine=engine,
+        settings=settings,
+        config=config,
+        embedder=_build_embedder(settings),
+        clock=clock or SystemClock(),
+    )

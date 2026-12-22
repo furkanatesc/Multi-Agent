@@ -1,0 +1,173 @@
+"""``orchestra.yaml``: Pydantic boundary models, loader and domain mapping.
+
+Nodes, services, budgets, prices and redaction patterns are data, never code.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from src.orchestra.adapters.redaction import RuleRedactor
+from src.orchestra.core.types import (
+    BillingMode,
+    MemoryScope,
+    Node,
+    Policy,
+    Service,
+    ServiceName,
+)
+from src.orchestra.core.usage import Budget, ModelPrice, PriceTable
+
+
+class ConfigError(Exception):
+    """The hub configuration is missing or invalid; the hub must not start."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class NodeCfg(_Strict):
+    name: str = Field(min_length=1)
+    os: str = Field(min_length=1)
+    billing: BillingMode = BillingMode.SUBSCRIPTION
+
+
+class ServiceCfg(_Strict):
+    name: str = Field(min_length=1)
+    node: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    description: str = ""
+    docs: list[str] = Field(default_factory=lambda: ["CLAUDE.md"])
+    policy: Policy = Policy.APPROVED
+    memory: MemoryScope = MemoryScope.INCLUDE
+    tags: list[str] = Field(default_factory=list)
+
+
+class BudgetCfg(_Strict):
+    daily_tokens: int | None = Field(default=None, ge=0)
+    daily_usd: float | None = Field(default=None, ge=0)
+
+
+class ModelPriceCfg(_Strict):
+    input_per_mtok: float = Field(ge=0)
+    output_per_mtok: float = Field(ge=0)
+    cache_per_mtok: float = Field(ge=0)
+
+
+class PricesCfg(_Strict):
+    version: str = Field(min_length=1)
+    models: dict[str, ModelPriceCfg] = Field(default_factory=dict)
+
+
+class RedactionCfg(_Strict):
+    name_patterns: list[str] = Field(default_factory=list)
+    allow_list: list[str] = Field(default_factory=list)
+
+    @field_validator("name_patterns")
+    @classmethod
+    def _compiles(cls, patterns: list[str]) -> list[str]:
+        for i, p in enumerate(patterns):
+            try:
+                re.compile(p)
+            except re.error as exc:
+                raise ValueError(f"name_patterns[{i}] is not a regex: {exc}") from exc
+        return patterns
+
+
+class OrchestraConfig(_Strict):
+    schema_version: Literal[1]
+    nodes: list[NodeCfg]
+    services: list[ServiceCfg]
+    budgets: dict[str, BudgetCfg] = Field(default_factory=dict)
+    prices: PricesCfg
+    redaction: RedactionCfg = Field(default_factory=RedactionCfg)
+
+
+def _reference_errors(cfg: OrchestraConfig) -> list[str]:
+    errors: list[str] = []
+    for kind, names in (
+        ("nodes", [n.name for n in cfg.nodes]),
+        ("services", [s.name for s in cfg.services]),
+    ):
+        for name, count in Counter(names).items():
+            if count > 1:
+                errors.append(f"{kind}: duplicate name '{name}'")
+    nodes = {n.name for n in cfg.nodes}
+    for i, s in enumerate(cfg.services):
+        if s.node not in nodes:
+            errors.append(
+                f"services[{i}].node: service '{s.name}' is on undeclared node "
+                f"'{s.node}'"
+            )
+    services = {s.name for s in cfg.services}
+    for name in cfg.budgets:
+        if name not in services:
+            errors.append(f"budgets.{name}: budget for unknown service '{name}'")
+    return errors
+
+
+def load_config(path: Path) -> OrchestraConfig:
+    """Load and validate ``orchestra.yaml``; ConfigError names path and field."""
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{path}: config file not found") from exc
+    except OSError as exc:
+        raise ConfigError(f"{path}: cannot read config file: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    try:
+        cfg = OrchestraConfig.model_validate(raw)
+    except ValidationError as exc:
+        details = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or '<root>'}: {e['msg']}"
+            for e in exc.errors()
+        )
+        raise ConfigError(f"{path}: {details}") from exc
+    errors = _reference_errors(cfg)
+    if errors:
+        raise ConfigError(f"{path}: " + "; ".join(errors))
+    return cfg
+
+
+def to_domain(
+    cfg: OrchestraConfig,
+) -> tuple[
+    list[Node], list[Service], dict[ServiceName, Budget], PriceTable, RuleRedactor
+]:
+    nodes = [Node(name=n.name, os=n.os, billing=n.billing) for n in cfg.nodes]
+    services = [
+        Service(
+            name=s.name,
+            node=s.node,
+            path=s.path,
+            description=s.description,
+            docs=tuple(s.docs),
+            policy=s.policy,
+            memory=s.memory,
+            tags=tuple(s.tags),
+        )
+        for s in cfg.services
+    ]
+    budgets = {
+        name: Budget(daily_tokens=b.daily_tokens, daily_usd=b.daily_usd)
+        for name, b in cfg.budgets.items()
+    }
+    prices = PriceTable(
+        version=cfg.prices.version,
+        models={
+            model: ModelPrice(p.input_per_mtok, p.output_per_mtok, p.cache_per_mtok)
+            for model, p in cfg.prices.models.items()
+        },
+    )
+    redactor = RuleRedactor(cfg.redaction.name_patterns, cfg.redaction.allow_list)
+    return nodes, services, budgets, prices, redactor
