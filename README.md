@@ -14,8 +14,9 @@ process. It is off unless `ORCHESTRA_ENABLED=true`.
 2. Copy `orchestra.example.yaml` to `orchestra.yaml` and describe your nodes
    and services.
 3. Set `ORCHESTRA_ENABLED=true`, `ORCHESTRA_OPERATOR_NAME` (recorded on every
-   approval) and `ORCHESTRA_OPERATOR_TOKEN` (the dashboard's bearer token; an
-   empty token makes every hub route answer 503).
+   approval) and `ORCHESTRA_OPERATOR_TOKEN` (the dashboard's bearer token, at
+   least 16 characters; an empty or whitespace-only token makes every hub
+   route answer 503).
 4. `pip install -e .[embed]` (local multilingual embedder) and
    `alembic upgrade head`.
 5. `uvicorn src.api.main:app` — the operator and dashboard API is under

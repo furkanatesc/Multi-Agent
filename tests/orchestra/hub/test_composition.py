@@ -226,9 +226,13 @@ def test_each_uow_gets_fresh_adapters(
     pg_committing_engine: Engine, tmp_path: Path
 ) -> None:
     hub = _hub(pg_committing_engine, tmp_path)
-    with hub.unit_of_work() as first, hub.unit_of_work() as second:
+    # Two write UoWs cannot nest in one thread (the second waits on the
+    # first's trace lock), so pair the write path with read-only ones.
+    with hub.unit_of_work() as first, hub.read_only() as second:
         assert first.requests is not second.requests
         assert first.trace is not second.trace
+    with hub.read_only() as first, hub.read_only() as second:
+        assert first.requests is not second.requests
 
 
 @integration

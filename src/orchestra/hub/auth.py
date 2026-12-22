@@ -1,7 +1,8 @@
 """Operator-token auth for /api/orchestra; fails closed.
 
 An empty configured token never means "open": every route answers 503
-``operator_token_not_configured`` and the WebSocket closes with 4503.
+``operator_token_not_configured`` and the WebSocket closes with 4503. The
+configured token is stripped first, so a whitespace-only token is empty too.
 """
 
 from __future__ import annotations
@@ -29,13 +30,18 @@ class ApiError(Exception):
         self.headers = headers
 
 
+def configured_token(settings: HubSettings) -> str:
+    """The operator token, stripped; "" means not configured."""
+    return settings.OPERATOR_TOKEN.get_secret_value().strip()
+
+
 def token_configured(settings: HubSettings) -> bool:
-    return bool(settings.OPERATOR_TOKEN.get_secret_value())
+    return bool(configured_token(settings))
 
 
 def token_matches(settings: HubSettings, presented: str) -> bool:
     """Constant-time compare; False when no token is configured."""
-    expected = settings.OPERATOR_TOKEN.get_secret_value()
+    expected = configured_token(settings)
     if not expected:
         return False
     return hmac.compare_digest(presented.encode(), expected.encode())

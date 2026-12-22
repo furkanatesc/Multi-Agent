@@ -10,6 +10,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.orchestra.hub.config import ConfigError
 
+# An enabled hub refuses to start with a set token shorter than this.
+MIN_OPERATOR_TOKEN_LENGTH = 16
+
 
 class HubSettings(BaseSettings):
     """Process-level settings; services, budgets and prices live in YAML."""
@@ -39,7 +42,9 @@ def startup_settings() -> HubSettings:
     Fail closed even when the hub is off: a malformed variable (for example
     ``ORCHESTRA_ENABLED=maybe``) stops the process, and the message names it.
     An enabled hub also needs a non-blank ``ORCHESTRA_OPERATOR_NAME``, since
-    every approval records it.
+    every approval records it, and a set ``ORCHESTRA_OPERATOR_TOKEN`` of at
+    least ``MIN_OPERATOR_TOKEN_LENGTH`` characters after stripping. A blank
+    token is allowed: the API then fails closed with 503.
     """
     try:
         settings = HubSettings()
@@ -52,5 +57,11 @@ def startup_settings() -> HubSettings:
     if settings.ENABLED and not settings.OPERATOR_NAME.strip():
         raise ConfigError(
             "ORCHESTRA_OPERATOR_NAME is blank; approvals must name an operator"
+        )
+    token = settings.OPERATOR_TOKEN.get_secret_value().strip()
+    if settings.ENABLED and 0 < len(token) < MIN_OPERATOR_TOKEN_LENGTH:
+        raise ConfigError(
+            "ORCHESTRA_OPERATOR_TOKEN is too short; use at least "
+            f"{MIN_OPERATOR_TOKEN_LENGTH} characters"
         )
     return settings

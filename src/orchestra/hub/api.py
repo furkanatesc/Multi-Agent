@@ -3,13 +3,19 @@
 Every HTTP route depends on the operator token (``auth.py``); the WebSocket
 authenticates with its first frame (``stream.py``). The operator recorded on
 approvals is always ``HubSettings.OPERATOR_NAME``, never a client value.
-Each call is one unit of work. Errors are mapped in one place,
-:class:`_OrchestraRoute`:
+Each call is one unit of work: GETs and memory search use the read-only
+path (``Hub.read_only``), every mutating route the write path
+(``Hub.unit_of_work``). Errors are mapped in one place,
+:class:`_OrchestraRoute`, after the unit of work has rolled back:
 
 - ``UnknownService`` and ``OrchestraError("unknown_request" |
   "unknown_contract")`` -> 404;
 - ``InvalidTransition``, ``ConcurrentUpdate`` and any other
-  ``OrchestraError`` -> 409 ``{"error": str(exc)}``.
+  ``OrchestraError`` -> 409 ``{"error": str(exc)}``;
+- a ``DBAPIError`` whose driver error is ``DeadlockDetected``,
+  ``SerializationFailure`` or ``LockNotAvailable`` (``lock_timeout``) -> 409
+  ``{"error": "retry"}``: nothing was written and the call can be repeated.
+  Other database errors propagate (the hub engine hides their parameters).
 
 ``ConfigError`` never reaches a route: ``build_hub`` raises it at startup.
 """
@@ -18,24 +24,28 @@ from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
+import psycopg.errors
 from fastapi import APIRouter, Depends, Query, WebSocket
 from fastapi.routing import APIRoute
+from sqlalchemy.exc import DBAPIError
 from starlette.requests import Request as HttpRequest
 from starlette.responses import JSONResponse, Response
 
+from src.core.logging import logger
 from src.orchestra.core.types import (
     MemoryScope,
     Node,
     OrchestraError,
+    Policy,
     RequestStatus,
     Service,
     UnknownService,
 )
 from src.orchestra.hub.auth import ApiError, make_require_operator
-from src.orchestra.hub.composition import Hub
+from src.orchestra.hub.composition import Hub, UnitOfWork, db_error_name
 from src.orchestra.hub.schemas import (
     ApprovalOut,
     CancelIn,
@@ -76,8 +86,17 @@ def _error_response(exc: ApiError | OrchestraError) -> JSONResponse:
     return JSONResponse({"error": str(exc)}, status)
 
 
+_RETRYABLE = (
+    psycopg.errors.DeadlockDetected,
+    psycopg.errors.SerializationFailure,
+    psycopg.errors.LockNotAvailable,
+)
+RETRY = "retry"
+
+
 class _OrchestraRoute(APIRoute):
-    """Maps auth and domain errors to JSON responses (the one error handler)."""
+    """Maps auth, domain and retryable DB errors to JSON responses (the one
+    error handler)."""
 
     def get_route_handler(
         self,
@@ -89,6 +108,11 @@ class _OrchestraRoute(APIRoute):
                 return await handler(request)
             except (ApiError, OrchestraError) as exc:
                 return _error_response(exc)
+            except DBAPIError as exc:
+                if not isinstance(exc.orig, _RETRYABLE):
+                    raise
+                logger.warning("orchestra.retry", error=db_error_name(exc))
+                return JSONResponse({"error": RETRY}, 409)
 
         return handle
 
@@ -124,6 +148,49 @@ def group_by_node(nodes: list[Node], services: list[Service]) -> list[NodeServic
     return groups
 
 
+def apply_service_patch(
+    uow: UnitOfWork,
+    name: str,
+    *,
+    policy: Policy | None,
+    memory: MemoryScope | None,
+    operator: str,
+    now: datetime,
+) -> Service:
+    """Change only the given toggles of service `name`, traced, inside the
+    caller's write unit of work.
+
+    The row is read FOR UPDATE, so a concurrent change to the other toggle
+    is never overwritten, and the purge decision uses the stored value.
+    """
+    current = uow.registry.get_for_update(name)
+    if current is None:
+        raise UnknownService(name)
+    updated = replace(
+        current,
+        policy=policy or current.policy,
+        memory=memory or current.memory,
+    )
+    uow.registry.set_toggles(name, policy=policy, memory=memory)
+    uow.trace.append(
+        "service.updated",
+        (name,),
+        {
+            "name": name,
+            "policy": str(updated.policy),
+            "memory": str(updated.memory),
+            "operator": operator,
+        },
+        now,
+    )
+    if (
+        updated.memory is MemoryScope.EXCLUDE
+        and current.memory is not MemoryScope.EXCLUDE
+    ):
+        uow.memory.forget_service(name)
+    return updated
+
+
 def build_orchestra_router(hub: Hub) -> APIRouter:
     settings = hub.settings
     operator = settings.OPERATOR_NAME
@@ -136,42 +203,25 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
 
     @api.get("/services", response_model=list[ServiceOut])
     def list_services() -> list[ServiceOut]:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             return [ServiceOut.from_service(s) for s in uow.registry.list()]
 
     @api.get("/nodes", response_model=list[NodeOut])
     def list_nodes() -> list[NodeOut]:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             return [NodeOut.from_node(n) for n in uow.queries.nodes()]
 
     @api.patch("/services/{name}", response_model=ServiceOut)
     def patch_service(name: str, body: ServicePatch) -> ServiceOut:
         with hub.unit_of_work() as uow:
-            current = uow.registry.get(name)
-            if current is None:
-                raise UnknownService(name)
-            updated = replace(
-                current,
-                policy=body.policy or current.policy,
-                memory=body.memory or current.memory,
+            updated = apply_service_patch(
+                uow,
+                name,
+                policy=body.policy,
+                memory=body.memory,
+                operator=operator,
+                now=hub.clock.now(),
             )
-            uow.registry.upsert(updated)
-            uow.trace.append(
-                "service.updated",
-                (name,),
-                {
-                    "name": name,
-                    "policy": str(updated.policy),
-                    "memory": str(updated.memory),
-                    "operator": operator,
-                },
-                hub.clock.now(),
-            )
-            if (
-                updated.memory is MemoryScope.EXCLUDE
-                and current.memory is not MemoryScope.EXCLUDE
-            ):
-                uow.memory.forget_service(name)
             return ServiceOut.from_service(updated)
 
     # -- requests ---------------------------------------------------------------
@@ -183,7 +233,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
         conversation_id: str | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
     ) -> list[RequestOut]:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             found = uow.queries.requests(
                 status=status,
                 service=service,
@@ -194,7 +244,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
 
     @api.get("/requests/{req_id}", response_model=RequestDetailOut)
     def get_request(req_id: str) -> RequestDetailOut:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             req = uow.requests.get(req_id)
             if req is None:
                 raise OrchestraError("unknown_request")
@@ -232,7 +282,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
 
     @api.get("/contracts", response_model=list[ContractOut])
     def list_contracts(name: str | None = None) -> list[ContractOut]:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             return [ContractOut.from_contract(c) for c in uow.queries.contracts(name)]
 
     @api.post("/contracts/{contract_id}/decision", response_model=ContractOut)
@@ -245,7 +295,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
 
     @api.get("/decisions", response_model=list[DecisionOut])
     def list_decisions(scope: str | None = None) -> list[DecisionOut]:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             return [DecisionOut.from_decision(d) for d in uow.queries.decisions(scope)]
 
     # -- dashboard aggregates ----------------------------------------------------------
@@ -254,7 +304,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
     def usage(days: Annotated[int, Query(ge=1, le=366)] = 7) -> UsageReportOut:
         """`days` UTC days ending today: per service per day, and per pair."""
         since = hub.clock.now().astimezone(UTC).date() - timedelta(days=days - 1)
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             by_service = uow.queries.usage_by_service_day(since)
             by_pair = uow.queries.usage_by_pair(since)
         return UsageReportOut(
@@ -286,7 +336,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
 
     @api.post("/memory/search", response_model=MemorySearchOut)
     def memory_search(body: MemorySearchIn) -> MemorySearchOut:
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             hits = uow.memory.search(
                 body.q, service=body.service, kind=body.kind, k=body.k
             )
@@ -298,7 +348,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
     @api.get("/overview", response_model=OverviewOut)
     def overview() -> OverviewOut:
         now = hub.clock.now()
-        with hub.unit_of_work() as uow:
+        with hub.read_only() as uow:
             tiles = uow.queries.tiles(now)
             edges = uow.queries.edges(now)
             nodes = uow.queries.nodes()

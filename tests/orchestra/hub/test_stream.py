@@ -103,6 +103,20 @@ def test_ws_malformed_frames_close_cleanly(
     assert caplog.text.count("orchestra.stream_rejected") == 2
 
 
+def test_ws_deeply_nested_frame_is_a_bad_frame(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """json.loads raises RecursionError on deep nesting: a bad frame, not a 1011."""
+    caplog.set_level(logging.INFO)
+    nested = ("text", "[" * 100_000)
+    client = make_client(make_hub(_NO_DB, tmp_path, seed=False))
+    assert _close_code(client, nested) == 4401
+    assert _close_code(client, _AUTH, nested) == 4400
+    assert "orchestra.stream_failed" not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert "RecursionError" not in caplog.text
+
+
 def test_ws_auth_timeout_closes_4401(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,6 +2,8 @@
 # Copy to orchestra.yaml (gitignored: it holds real host config) and edit.
 # Services are data: names, nodes, budgets, prices and redaction live here,
 # never in code. Enum values are lower-case and case-sensitive.
+# Plain YAML only: anchors/aliases/merge keys are not supported (&x, *x, <<:);
+# the loader refuses them, as it refuses duplicate keys.
 schema_version: 1
 
 nodes:

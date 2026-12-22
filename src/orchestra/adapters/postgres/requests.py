@@ -43,10 +43,13 @@ from src.orchestra.core.types import (
 _REQ = cast(Table, RequestRow.__table__)
 _REPLY = cast(Table, ReplyRow.__table__)
 CONCURRENT_UPDATE = "concurrent_update"
-# Set once by `add`; `update` never rewrites them.
+# Set once by `add`; `update` never rewrites them. `body` is here too: no core
+# path changes it, and keeping it out of UPDATE parameters keeps it out of any
+# DB error text.
 IMMUTABLE_COLUMNS = frozenset(
     {
         "id",
+        "body",
         "idempotency_key",
         "from_service",
         "to_service",

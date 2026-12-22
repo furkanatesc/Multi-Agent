@@ -9,8 +9,9 @@ Protocol:
 2. Then ``{"type": "subscribe", "after_seq": <int>}`` (-1, the default, means
    from the first event); a malformed frame closes with 4400.
 
-A binary, non-JSON or wrongly shaped frame closes with 4401 before auth and
-4400 after it; it is logged once at info level, never with its content.
+A binary, non-JSON (including too deeply nested) or wrongly shaped frame
+closes with 4401 before auth and 4400 after it; it is logged once at info
+level, never with its content.
 3. The server sends ``{"type": "event", ...TraceEventOut}`` for every event
    with ``seq > after_seq``, oldest first, polling every ``WS_POLL_SECONDS``
    (R4: no LISTEN, so hub processes stay stateless). A client that reconnects
@@ -56,7 +57,7 @@ async def _receive_frame(websocket: WebSocket, timeout: float | None) -> Any:
         raise _BadFrame
     try:
         return json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # deep nesting recurses
         raise _BadFrame from exc
 
 
@@ -83,7 +84,7 @@ async def _authenticate(websocket: WebSocket, hub: Hub) -> bool:
 
 
 def _since(hub: Hub, after_seq: int) -> list[TraceEvent]:
-    with hub.unit_of_work() as uow:
+    with hub.read_only() as uow:  # never queues behind writers
         return uow.trace.since(after_seq, BATCH)
 
 

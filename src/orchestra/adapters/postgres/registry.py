@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-from sqlalchemy import Table, select
+from sqlalchemy import Table, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -81,6 +81,36 @@ class PgServiceRegistry:
         stmt = select(ServiceRow).order_by(ServiceRow.name)
         rows = self._s.scalars(stmt.execution_options(populate_existing=True))
         return [service_from_row(r) for r in rows]
+
+    def get_for_update(self, name: ServiceName) -> Service | None:
+        """Read the row with SELECT ... FOR UPDATE (fresh, locked until the
+        unit of work ends)."""
+        stmt = (
+            select(ServiceRow)
+            .where(ServiceRow.name == name)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        row = self._s.scalars(stmt).one_or_none()
+        return None if row is None else service_from_row(row)
+
+    def set_toggles(
+        self,
+        name: ServiceName,
+        *,
+        policy: Policy | None = None,
+        memory: MemoryScope | None = None,
+    ) -> None:
+        """UPDATE only the toggles given; the other columns stay as stored."""
+        values = {
+            key: str(value)
+            for key, value in (("policy", policy), ("memory", memory))
+            if value is not None
+        }
+        if not values:
+            return
+        table = cast(Table, ServiceRow.__table__)
+        self._s.execute(update(table).where(table.c.name == name).values(**values))
 
     def upsert(self, service: Service) -> None:
         self._s.merge(service_to_row(service))

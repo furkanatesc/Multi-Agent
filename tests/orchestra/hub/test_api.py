@@ -24,6 +24,7 @@ from src.orchestra.core.types import (
     Usage,
 )
 from src.orchestra.hub.api import group_by_node
+from src.orchestra.hub.auth import token_configured, token_matches
 from src.orchestra.hub.composition import Hub
 from tests.orchestra import T0
 from tests.orchestra.hub.api_support import (
@@ -145,6 +146,54 @@ def test_requires_token(tmp_path: Path) -> None:
         resp = open_client.get(f"{PREFIX}/services", headers=headers)
         assert resp.status_code == 503
         assert resp.json() == {"error": "operator_token_not_configured"}
+
+
+@pytest.mark.parametrize("blank", ["   ", "\t\n"])
+def test_whitespace_token_counts_as_unconfigured(tmp_path: Path, blank: str) -> None:
+    hub = make_hub(_NO_DB, tmp_path, seed=False, OPERATOR_TOKEN=blank)
+    assert not token_configured(hub.settings)
+    assert not token_matches(hub.settings, blank)
+    resp = make_client(hub).get(
+        f"{PREFIX}/services", headers={"Authorization": f"Bearer {blank}"}
+    )
+    assert resp.status_code == 503
+    assert resp.json() == {"error": "operator_token_not_configured"}
+
+
+def test_configured_token_is_stripped(tmp_path: Path) -> None:
+    hub = make_hub(_NO_DB, tmp_path, seed=False, OPERATOR_TOKEN=f"  {TOKEN}\n")
+    assert token_matches(hub.settings, TOKEN)
+    assert not token_matches(hub.settings, f"  {TOKEN}\n")
+
+
+@pytest.mark.parametrize("token", ["s3cr3t", "  " + "y" * 15 + "  "])
+def test_enabled_hub_refuses_short_token(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    from src.orchestra.hub.config import ConfigError
+    from src.orchestra.hub.settings import startup_settings
+
+    monkeypatch.setenv("ORCHESTRA_ENABLED", "true")
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_NAME", OPERATOR)
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_TOKEN", token)
+    with pytest.raises(ConfigError, match="ORCHESTRA_OPERATOR_TOKEN") as exc:
+        startup_settings()
+    assert token.strip() not in str(exc.value)  # never echo the secret
+
+
+@pytest.mark.parametrize(
+    ("enabled", "token"),
+    [("true", ""), ("true", "   "), ("true", "x" * 16), ("false", "short")],
+)
+def test_token_length_rule_applies_only_to_a_set_token_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, enabled: str, token: str
+) -> None:
+    from src.orchestra.hub.settings import startup_settings
+
+    monkeypatch.setenv("ORCHESTRA_ENABLED", enabled)
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_NAME", OPERATOR)
+    monkeypatch.setenv("ORCHESTRA_OPERATOR_TOKEN", token)
+    startup_settings()  # blank stays "unconfigured" (503), not a startup error
 
 
 def test_every_route_requires_token(tmp_path: Path) -> None:
@@ -572,6 +621,20 @@ def test_create_app_without_orchestra_has_no_routes(
     assert not any(p.startswith(PREFIX) for p in paths)
 
 
+def test_app_builds_the_hub_on_an_engine_that_hides_parameters() -> None:
+    """The hub never shares the app's default engine: its DB errors must not
+    carry SQL parameters (request bodies) into logs."""
+    from src.api import main
+    from src.db.session import get_engine
+
+    engine = main.get_hub_engine()
+    try:
+        assert engine.hide_parameters
+        assert engine is not get_engine()
+    finally:
+        engine.dispose()
+
+
 def test_developer_env_file_is_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -591,7 +654,7 @@ def test_create_app_refuses_bad_config(
     monkeypatch.setenv("ORCHESTRA_ENABLED", "true")
     monkeypatch.setenv("ORCHESTRA_OPERATOR_NAME", OPERATOR)
     monkeypatch.setenv("ORCHESTRA_CONFIG_PATH", str(tmp_path / "missing.yaml"))
-    monkeypatch.setattr(main, "get_engine", lambda: _NO_DB)
+    monkeypatch.setattr(main, "get_hub_engine", lambda: _NO_DB)
     with pytest.raises(ConfigError, match="missing.yaml"):
         main.create_app()
 
@@ -608,7 +671,7 @@ def test_create_app_refuses_blank_operator_name(
     monkeypatch.setenv("ORCHESTRA_CONFIG_PATH", str(tmp_path / "orchestra.yaml"))
     monkeypatch.setenv("ORCHESTRA_OPERATOR_TOKEN", TOKEN)
     monkeypatch.setenv("ORCHESTRA_OPERATOR_NAME", value)
-    monkeypatch.setattr(main, "get_engine", lambda: _NO_DB)
+    monkeypatch.setattr(main, "get_hub_engine", lambda: _NO_DB)
     with pytest.raises(ConfigError, match="ORCHESTRA_OPERATOR_NAME"):
         main.create_app()
 
@@ -646,7 +709,7 @@ def test_create_app_mounts_hub_and_sweeps(
         "ORCHESTRA_SWEEP_SECONDS": "0.01",
     }.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(main, "get_engine", lambda: pg_committing_engine)
+    monkeypatch.setattr(main, "get_hub_engine", lambda: pg_committing_engine)
     sweeps: list[int] = []
     original = Hub.sweep
 

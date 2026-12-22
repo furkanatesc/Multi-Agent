@@ -207,3 +207,41 @@ def test_embed_dim_matches_migration() -> None:
     assert HubSettings(_env_file=None).EMBED_DIM == 384
     assert migration.EMBED_DIM == HubSettings(_env_file=None).EMBED_DIM
     assert models.EMBED_DIM == HubSettings(_env_file=None).EMBED_DIM
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        (VALID.replace("  - name: node-1\n", "  - &n1\n    name: node-1\n"), 3),
+        (
+            VALID.replace(
+                "  - name: svc-b\n    node: node-2\n",
+                "  - &b\n    name: svc-b\n    node: node-2\n",
+            )
+            + "extra: *b\n",
+            None,
+        ),
+        (
+            VALID.replace(
+                "  svc-b:\n    daily_usd: 2.5\n", "  svc-b:\n    <<: {daily_usd: 2.5}\n"
+            ),
+            None,
+        ),
+    ],
+    ids=["anchor", "alias", "merge-key"],
+)
+def test_anchors_aliases_merge_keys_rejected(
+    tmp_path: Path, text: str, line: int | None
+) -> None:
+    msg = _bad(tmp_path, text)
+    assert "anchors/aliases/merge keys are not supported" in msg
+    assert "line " in msg
+    assert "constructor" not in msg
+    if line is not None:
+        assert f"line {line}" in msg
+
+
+def test_example_documents_no_anchors() -> None:
+    assert "anchors/aliases/merge keys are not supported" in EXAMPLE.read_text(
+        encoding="utf-8"
+    )

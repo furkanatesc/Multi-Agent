@@ -30,15 +30,37 @@ class ConfigError(Exception):
     """The hub configuration is missing or invalid; the hub must not start."""
 
 
+_NO_ANCHORS = "anchors/aliases/merge keys are not supported"
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
+class _Unsupported(yaml.YAMLError):
+    """A YAML feature the hub config refuses; carries where it was found."""
+
+    def __init__(self, mark: yaml.Mark | None) -> None:
+        super().__init__(_NO_ANCHORS)
+        self.line = None if mark is None else mark.line + 1
+
+
 class _UniqueKeyLoader(yaml.SafeLoader):
     """SafeLoader that rejects duplicate mapping keys at any level (PyYAML
-    silently keeps the last one)."""
+    silently keeps the last one) and anchors, aliases and merge keys (they
+    would hide where a value came from, and merge keys bypass the duplicate
+    check)."""
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        event = self.peek_event()  # type: ignore[no-untyped-call]
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
+            raise _Unsupported(event.start_mark)
+        return super().compose_node(parent, index)
 
     def construct_mapping(
         self, node: yaml.MappingNode, deep: bool = False
     ) -> dict[Hashable, Any]:
         seen: set[Hashable] = set()
         for key_node, _ in node.value:
+            if key_node.tag == _MERGE_TAG:
+                raise _Unsupported(key_node.start_mark)
             key = self.construct_object(key_node, deep=deep)
             if isinstance(key, Hashable):
                 if key in seen:
@@ -143,6 +165,8 @@ def load_config(path: Path) -> OrchestraConfig:
         raise ConfigError(f"{path}: must be UTF-8 ({exc})") from exc
     except OSError as exc:
         raise ConfigError(f"{path}: cannot read config file: {exc}") from exc
+    except _Unsupported as exc:
+        raise ConfigError(f"{path}: line {exc.line}: {_NO_ANCHORS}") from exc
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(raw, dict):

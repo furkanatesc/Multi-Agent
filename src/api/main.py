@@ -10,7 +10,8 @@ the run; ``POST /api/hitl/{id}/approve`` resumes it. ``mode=demo`` uses a keyles
 stub graph so the dashboard is demoable without API keys or Docker.
 
 Orchestra hub (P1): only with ``ORCHESTRA_ENABLED=true`` does
-:func:`create_app` build the hub on ``DATABASE_URL``, seed it, mount the
+:func:`create_app` build the hub on ``DATABASE_URL`` (its own engine, with
+SQL parameters hidden from errors and logs), seed it, mount the
 operator/dashboard API at ``/api/orchestra`` and run the sweeper every
 ``ORCHESTRA_SWEEP_SECONDS`` for the app's lifetime. A bad ``orchestra.yaml``,
 a blank ``ORCHESTRA_OPERATOR_NAME`` (when enabled) or any malformed
@@ -31,16 +32,17 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import Engine
 
 from src.api.run_manager import RunManager
 from src.api.streaming import resume_pipeline, run_pipeline
 from src.core.config import settings
 from src.core.logging import logger
-from src.db.session import get_engine, get_memory_checkpointer
+from src.db.session import get_memory_checkpointer, to_sqlalchemy_url
 from src.observability import metrics
 from src.observability.langsmith_tracer import configure_tracing, is_tracing_enabled
 from src.orchestra.hub.api import build_orchestra_router
-from src.orchestra.hub.composition import Hub, build_hub
+from src.orchestra.hub.composition import Hub, build_hub, hub_engine
 from src.orchestra.hub.settings import startup_settings
 from src.orchestrator.demo import build_demo_graph
 from src.orchestrator.graph import build_graph
@@ -87,12 +89,18 @@ def _orchestra_lifespan(
     return lifespan
 
 
+def get_hub_engine() -> Engine:
+    """The hub's own engine on ``DATABASE_URL``: unlike the app's default
+    engine it hides SQL parameters (request bodies) from DB errors and logs."""
+    return hub_engine(to_sqlalchemy_url(settings.DATABASE_URL))
+
+
 def _build_orchestra() -> Optional[Hub]:
     """The seeded hub when ``ORCHESTRA_ENABLED``; ConfigError if it must not start."""
     hub_settings = startup_settings()
     if not hub_settings.ENABLED:
         return None
-    hub = build_hub(hub_settings, get_engine())
+    hub = build_hub(hub_settings, get_hub_engine())
     hub.seed()
     return hub
 

@@ -4,6 +4,21 @@ One unit of work is one SQLAlchemy Session transaction per service call: it
 commits on a clean exit and rolls back as a whole on any exception. Adapters
 are built fresh for every unit of work (PgRequests remembers the row
 versions its own unit of work read).
+
+Two kinds of unit of work, one lock order:
+
+- ``Hub.unit_of_work()`` is the write path (the default). Its first lock is
+  the trace's transaction-scoped advisory lock ``TRACE_APPEND_LOCK``, taken
+  before any row lock, so hub writers always lock "trace lock, then rows" and
+  can never deadlock each other. Every write goes through it, tracing or not.
+- ``Hub.read_only()`` runs ``SET TRANSACTION READ ONLY`` and takes no lock, so
+  GETs, memory search and the WebSocket poll never queue behind writers; a
+  write in it fails instead of breaking the lock order.
+
+Both set ``lock_timeout`` (``LOCK_TIMEOUT``), so one stuck writer cannot stall
+every other; the API answers the resulting ``LockNotAvailable`` with 409
+``retry``. The hub's engine comes from :func:`hub_engine`, which hides SQL
+parameters (request bodies) from DB error text and logs.
 """
 
 from __future__ import annotations
@@ -11,9 +26,10 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
-from sqlalchemy import Engine
+from sqlalchemy import URL, Engine, create_engine, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from src.core.logging import logger
@@ -30,7 +46,7 @@ from src.orchestra.adapters.postgres.registry import (
     insert_missing_service,
 )
 from src.orchestra.adapters.postgres.requests import PgRequests
-from src.orchestra.adapters.postgres.trace import PgTrace
+from src.orchestra.adapters.postgres.trace import TRACE_APPEND_LOCK, PgTrace
 from src.orchestra.adapters.postgres.usage import PgUsageLedger
 from src.orchestra.adapters.redaction import RuleRedactor
 from src.orchestra.adapters.system import InboxApprovalChannel, SystemClock, UuidIds
@@ -56,6 +72,17 @@ from src.orchestra.hub.config import (
 )
 from src.orchestra.hub.queries import HubQueries
 from src.orchestra.hub.settings import HubSettings
+
+# Bounds every lock wait in a hub unit of work (trace lock and row locks).
+LOCK_TIMEOUT = "5s"
+_SET_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :timeout, true)")
+_TRACE_LOCK = text("SELECT pg_advisory_xact_lock(:key)")
+_READ_ONLY = text("SET TRANSACTION READ ONLY")
+
+
+def db_error_name(exc: DBAPIError) -> str:
+    """The driver error's class name: safe to log (no SQL, no parameters)."""
+    return type(exc.orig if exc.orig is not None else exc).__name__
 
 
 @dataclass(frozen=True)
@@ -162,7 +189,22 @@ class Hub:
 
     @contextmanager
     def unit_of_work(self) -> Iterator[UnitOfWork]:
+        """The write path: takes the trace lock before anything else.
+
+        PgTrace.append takes the same lock again; within one transaction
+        that is re-entrant and harmless.
+        """
         with Session(self.engine) as session, session.begin():
+            session.execute(_SET_LOCK_TIMEOUT, {"timeout": LOCK_TIMEOUT})
+            session.execute(_TRACE_LOCK, {"key": TRACE_APPEND_LOCK})
+            yield self._compose(session)
+
+    @contextmanager
+    def read_only(self) -> Iterator[UnitOfWork]:
+        """The read path: READ ONLY, no trace lock; any write fails."""
+        with Session(self.engine) as session, session.begin():
+            session.execute(_READ_ONLY)  # must be the transaction's first statement
+            session.execute(_SET_LOCK_TIMEOUT, {"timeout": LOCK_TIMEOUT})
             yield self._compose(session)
 
     def _compose(self, session: Session) -> UnitOfWork:
@@ -205,7 +247,10 @@ class Hub:
         """Expire overdue and fail stalled requests in one unit of work.
 
         A ConcurrentUpdate means another hub process won; it is logged and
-        the whole sweep is rolled back. Other errors propagate.
+        the whole sweep is rolled back. A database error (a lock timeout, a
+        deadlock, a dropped connection) also rolls it back and is logged as a
+        warning with the driver error's class name only: its text could carry
+        SQL parameters. Other errors propagate.
         """
         try:
             with self.unit_of_work() as uow:
@@ -213,6 +258,9 @@ class Hub:
                 failed = uow.orchestration.reap_stalled()
         except ConcurrentUpdate:
             logger.warning("orchestra.sweep_conflict")
+            return SweepReport(expired=0, failed=0)
+        except DBAPIError as exc:
+            logger.warning("orchestra.sweep_db_error", error=db_error_name(exc))
             return SweepReport(expired=0, failed=0)
         report = SweepReport(expired=len(expired), failed=len(failed))
         if report.expired or report.failed:
@@ -224,6 +272,12 @@ def _build_embedder(settings: HubSettings) -> Embedder:
     if settings.EMBEDDER == "hash":
         return HashEmbedder(settings.EMBED_DIM)
     return FastEmbedEmbedder(settings.EMBED_MODEL, settings.EMBED_DIM)
+
+
+def hub_engine(url: str | URL, **kwargs: Any) -> Engine:
+    """The hub's own engine. ``hide_parameters`` keeps SQL parameters, such as
+    request bodies, out of DB error messages and so out of every log."""
+    return create_engine(url, pool_pre_ping=True, hide_parameters=True, **kwargs)
 
 
 def build_hub(
