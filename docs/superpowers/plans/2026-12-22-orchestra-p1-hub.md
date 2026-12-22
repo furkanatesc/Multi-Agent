@@ -403,6 +403,9 @@
   - node-facing endpoints over `NodeTransport` (R5);
   - a LISTEN consumer for `orchestra_queue`;
   - memory ingestion triggers (R6);
+  - rule: never nest two write units of work in one thread (the second waits on the trace lock until `lock_timeout` 5 s → LockNotAvailable → 409 retry) (final fix wave);
+  - Postgres error DETAIL text can still carry values for unmapped DB errors (hide_parameters covers only bound parameters) — before any sensitive column becomes unique/castable, map those errors to a generic message (final re-review minor);
+  - `Hub.seed()` runs without the trace lock — fine at startup (insert-missing only); take the write path if seeding ever runs while the hub serves traffic;
   - ingest vs `forget_service` race: an ingest that started before a memory=exclude purge can insert after it — ingest must re-check the service's memory policy inside the same write unit of work (final review M5);
   - embedding must run OUTSIDE the write unit of work (embed first, then open the UoW to store), so the global trace lock is never held during model inference (final review M5);
   - concurrent submit with the same idempotency key: the loser gets a unique violation → map it to the idempotent replay instead of ValueError (final review M5);
