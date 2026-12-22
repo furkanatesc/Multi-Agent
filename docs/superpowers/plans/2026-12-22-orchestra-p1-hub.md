@@ -361,7 +361,7 @@
   | `POST /contracts/{id}/decision` | Body `{verdict, note}`. |
   | `GET /decisions?scope=` | List. |
   | `GET /usage?days=7` | Per service per UTC day: tokens and cost. Per pair for the same window, from replies joined to requests. |
-  | `GET /memory/search?q=&service=&k=5` | `k` from 1 to 20. Returns hits with `service`, `kind`, `source_ref`, `text` and `score`. |
+  | `POST /memory/search` body `{q, service?, kind?, k=5}` | POST so the raw query never lands in access/proxy logs *(Task 7 review M1)*. `k` from 1 to 20. Returns hits with `service`, `kind`, `source_ref`, `text` and `score`. |
   | `GET /overview` | Tiles `{requests_today, awaiting_approval, cost_today_usd, failed_today}`; `edges` as `[{from, to, count_24h}]`; services grouped by node. |
   | `WS /stream` | First frame within 5 s must be `{"type":"auth","token":…}`, else close 4401. Then `{"type":"subscribe","after_seq": int}`; the server sends `{"type":"event", ...TraceEventOut}` in `seq` order, polling `PgTrace.since` every `WS_POLL_SECONDS`. |
 
