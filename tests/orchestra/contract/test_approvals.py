@@ -116,14 +116,18 @@ def _seed_awaiting(engine: Engine) -> None:
         s.commit()
 
 
+_OP_B_APP = "orchestra-test-op-b"
+
+
 def _wait_for_lock_waiter(engine: Engine) -> None:
     sql = text(
         "SELECT count(*) FROM pg_stat_activity "
-        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+        "AND application_name = :app"
     )
     deadline = time.monotonic() + 10
     with engine.connect() as conn:
-        while conn.scalar(sql) == 0:
+        while conn.scalar(sql, {"app": _OP_B_APP}) == 0:
             if time.monotonic() > deadline:
                 pytest.fail("second decide never blocked on the row lock")
             time.sleep(0.02)
@@ -138,6 +142,8 @@ def test_double_approve_one_wins(pg_committing_engine: Engine) -> None:
     def second_operator() -> None:
         with Session(pg_committing_engine) as s2:
             try:
+                # Tag this connection so the lock probe only sees operator B.
+                s2.execute(text(f"SET LOCAL application_name = '{_OP_B_APP}'"))
                 _service(s2).decide("req-1", Verdict.APPROVE, operator="op-b")
                 s2.commit()
             except BaseException as exc:  # recorded and asserted below

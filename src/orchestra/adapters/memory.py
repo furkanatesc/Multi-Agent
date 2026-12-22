@@ -107,6 +107,8 @@ class InMemoryRequests:
         ]
 
     def add_reply(self, reply: Reply) -> None:
+        if reply.request_id in self._replies:
+            raise ValueError(f"duplicate reply: {reply.request_id}")
         self._replies[reply.request_id] = reply
 
     def get_reply(self, id: RequestId) -> Reply | None:  # noqa: A002

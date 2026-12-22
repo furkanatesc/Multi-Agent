@@ -43,6 +43,20 @@ from src.orchestra.core.types import (
 _REQ = cast(Table, RequestRow.__table__)
 _REPLY = cast(Table, ReplyRow.__table__)
 CONCURRENT_UPDATE = "concurrent_update"
+# Set once by `add`; `update` never rewrites them.
+IMMUTABLE_COLUMNS = frozenset(
+    {
+        "id",
+        "idempotency_key",
+        "from_service",
+        "to_service",
+        "kind",
+        "created_at",
+        "conversation_id",
+        "parent_id",
+        "depth",
+    }
+)
 
 
 def plan_to_json(p: Plan) -> dict[str, Any]:
@@ -93,6 +107,11 @@ def request_to_values(r: Request) -> dict[str, Any]:
         "reason": r.reason,
         "schema_version": r.schema_version,
     }
+
+
+def _mutable_values(r: Request) -> dict[str, Any]:
+    values = request_to_values(r)
+    return {k: v for k, v in values.items() if k not in IMMUTABLE_COLUMNS}
 
 
 def request_from_row(m: RowMapping) -> Request:
@@ -191,7 +210,7 @@ class PgRequests:
         stmt = (
             update(_REQ)
             .where(_REQ.c.id == req.id, _REQ.c.version == seen)
-            .values(**request_to_values(req), version=_REQ.c.version + 1)
+            .values(**_mutable_values(req), version=_REQ.c.version + 1)
         )
         result = cast(CursorResult[Any], self._s.execute(stmt))
         if result.rowcount == 0:
@@ -208,7 +227,11 @@ class PgRequests:
         return self._load(stmt)
 
     def add_reply(self, reply: Reply) -> None:
-        self._s.execute(insert(_REPLY).values(**reply_to_values(reply)))
+        try:
+            with self._s.begin_nested():  # keeps the session usable on conflict
+                self._s.execute(insert(_REPLY).values(**reply_to_values(reply)))
+        except IntegrityError as exc:
+            raise ValueError(f"duplicate reply: {reply.request_id}") from exc
 
     def get_reply(self, id: RequestId) -> Reply | None:  # noqa: A002
         row = (

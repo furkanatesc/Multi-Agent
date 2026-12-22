@@ -10,7 +10,9 @@ from src.orchestra.core.types import Usage
 
 
 def utc(value: datetime) -> datetime:
-    """Normalise a timezone-aware datetime read from the DB to UTC."""
+    """Normalise a timezone-aware datetime to UTC; ValueError if naive."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware")
     return value.astimezone(UTC)
 
 

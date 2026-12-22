@@ -82,6 +82,16 @@ def test_requests_replies(adapters: Adapters) -> None:
     assert repo.get_reply("req-1") == reply
 
 
+def test_second_reply_is_rejected(adapters: Adapters) -> None:
+    repo = adapters.requests
+    repo.add(make_request())
+    first = Reply(request_id="req-1", body="ilk", usage=Usage(), created_at=T0)
+    repo.add_reply(first)
+    with pytest.raises(ValueError):
+        repo.add_reply(replace(first, body="ikinci"))
+    assert repo.get_reply("req-1") == first  # still usable, first reply kept
+
+
 def test_reply_roundtrips_usage_and_ref(adapters: Adapters) -> None:
     repo = adapters.requests
     repo.add(make_request())
@@ -197,6 +207,28 @@ def test_datetimes_read_back_as_utc(pg_session: Session) -> None:
     assert got is not None and got.deadline is not None and got.plan is not None
     for value in (got.created_at, got.updated_at, got.deadline, got.plan.created_at):
         assert value.tzinfo is UTC
+
+
+@pytest.mark.integration
+def test_update_leaves_immutable_columns_alone(pg_session: Session) -> None:
+    from src.orchestra.adapters.postgres.requests import PgRequests
+
+    repo = PgRequests(pg_session)
+    original = make_request()
+    repo.add(original)
+    tampered = make_request(
+        idempotency_key="other",
+        from_service="svc-x",
+        to_service="svc-y",
+        kind=RequestKind.CHANGE,
+        created_at=T0 + timedelta(days=1),
+        conversation_id="conv-x",
+        parent_id="req-0",
+        depth=3,
+        status=RequestStatus.PLANNING,
+    )
+    repo.update(tampered)
+    assert repo.get("req-1") == replace(original, status=RequestStatus.PLANNING)
 
 
 @pytest.mark.integration

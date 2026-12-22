@@ -64,11 +64,16 @@ class RequestRepository(Protocol):
 
         Raises KeyError if missing, and ConcurrentUpdate if the stored record
         changed since `req` was read (adapters with optimistic concurrency).
+        Callers must read the request through the same repository instance
+        first.
         """
         ...
 
     def list(self, status: RequestStatus | None = None) -> list[Request]: ...
-    def add_reply(self, reply: Reply) -> None: ...
+    def add_reply(self, reply: Reply) -> None:
+        """Store the reply; ValueError if the request already has one."""
+        ...
+
     def get_reply(self, id: RequestId) -> Reply | None: ...  # noqa: A002
 
 
