@@ -2,6 +2,17 @@
 
 from src.orchestra.core.knowledge import KnowledgeService
 from src.orchestra.core.lifecycle import ALLOWED, TERMINAL, transition
+from src.orchestra.core.memory import (
+    Embedder,
+    MemoryChunk,
+    MemoryHit,
+    MemoryKind,
+    MemoryService,
+    MemoryStore,
+    Redaction,
+    Redactor,
+    chunk_text,
+)
 from src.orchestra.core.policy import (
     PER_ACTION_CATEGORIES,
     ActionCheck,
@@ -85,12 +96,18 @@ __all__ = [
     "ConversationId",
     "DecisionRecord",
     "DenyReason",
+    "Embedder",
     "IdGenerator",
     "InvalidTransition",
     "KnowledgeRepository",
     "KnowledgeService",
     "MAX_CHAIN_DEPTH",
+    "MemoryChunk",
+    "MemoryHit",
+    "MemoryKind",
     "MemoryScope",
+    "MemoryService",
+    "MemoryStore",
     "MessageQueue",
     "ModelPrice",
     "Node",
@@ -104,6 +121,8 @@ __all__ = [
     "Policy",
     "PriceTable",
     "QUEUE_LEASE",
+    "Redaction",
+    "Redactor",
     "Reply",
     "Request",
     "RequestId",
@@ -124,6 +143,7 @@ __all__ = [
     "WORKTREE_TTL",
     "check_action",
     "check_budget",
+    "chunk_text",
     "initial_status",
     "needs_approval",
     "over_budget_status",

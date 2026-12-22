@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from src.orchestra.core.memory import MemoryChunk, MemoryHit, MemoryKind
 from src.orchestra.core.types import (
     QUEUE_LEASE,
     Approval,
@@ -239,8 +242,94 @@ class InMemoryUsageLedger:
         return self._totals.get((service, day), Usage())
 
 
+class HashEmbedder:
+    """Deterministic token-hash bag-of-words, L2-normalised.
+
+    A test double: it is NOT semantic (only shared tokens score), so never use
+    it outside tests and local runs.
+    """
+
+    def __init__(self, dim: int = 384) -> None:
+        self._dim = dim
+
+    @property
+    def dim(self) -> int:
+        return self._dim
+
+    def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        return [self._one(t) for t in texts]
+
+    def _one(self, text: str) -> tuple[float, ...]:
+        vec = [0.0] * self._dim
+        for token in text.casefold().split():
+            digest = hashlib.sha256(token.encode("utf-8")).digest()
+            vec[int.from_bytes(digest[:8], "big") % self._dim] += 1.0
+        norm = math.sqrt(sum(x * x for x in vec))
+        if norm == 0.0:
+            return tuple(vec)
+        return tuple(x / norm for x in vec)
+
+
+class InMemoryMemoryStore:
+    """Brute-force cosine search; vectors must have length `dim`."""
+
+    def __init__(self, dim: int = 384) -> None:
+        self._dim = dim
+        self._rows: dict[
+            tuple[ServiceName, MemoryKind, str],
+            list[tuple[MemoryChunk, tuple[float, ...]]],
+        ] = {}
+
+    def _check(self, vector: Sequence[float]) -> None:
+        if len(vector) != self._dim:
+            raise ValueError(f"vector length {len(vector)} != dim {self._dim}")
+
+    def replace_source(
+        self,
+        service: ServiceName,
+        kind: MemoryKind,
+        source_ref: str,
+        chunks: Sequence[MemoryChunk],
+        vectors: Sequence[tuple[float, ...]],
+    ) -> None:
+        if len(chunks) != len(vectors):
+            raise ValueError("chunks and vectors differ in length")
+        for v in vectors:
+            self._check(v)
+        key = (service, kind, source_ref)
+        self._rows.pop(key, None)
+        if chunks:
+            self._rows[key] = list(zip(chunks, vectors, strict=True))
+
+    def search(
+        self, vector: tuple[float, ...], *, k: int, service: ServiceName | None
+    ) -> list[MemoryHit]:
+        self._check(vector)
+        qn = math.sqrt(sum(x * x for x in vector))
+        hits: list[MemoryHit] = []
+        for rows in self._rows.values():
+            for chunk, vec in rows:
+                if service is not None and chunk.service != service:
+                    continue
+                vn = math.sqrt(sum(x * x for x in vec))
+                dot = sum(a * b for a, b in zip(vector, vec, strict=True))
+                score = dot / (qn * vn) if qn and vn else 0.0
+                hits.append(MemoryHit(chunk=chunk, score=score))
+        hits.sort(
+            key=lambda h: (
+                -h.score,
+                h.chunk.service,
+                str(h.chunk.kind),
+                h.chunk.source_ref,
+                h.chunk.chunk_index,
+            )
+        )
+        return hits[:k]
+
+
 if TYPE_CHECKING:
     # Static conformance: mypy --strict flags any signature drift vs. the ports.
+    from src.orchestra.core import memory as _m
     from src.orchestra.core import ports as _p
 
     _clock: _p.Clock = FixedClock(datetime(2026, 1, 1, tzinfo=UTC))
@@ -253,3 +342,5 @@ if TYPE_CHECKING:
     _channel: _p.ApprovalChannel = RecordingApprovalChannel()
     _knowledge: _p.KnowledgeRepository = InMemoryKnowledge()
     _ledger: _p.UsageLedger = InMemoryUsageLedger()
+    _embedder: _m.Embedder = HashEmbedder()
+    _memory_store: _m.MemoryStore = InMemoryMemoryStore()
