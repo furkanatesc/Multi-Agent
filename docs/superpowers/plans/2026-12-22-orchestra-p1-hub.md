@@ -203,7 +203,7 @@
     - indexes on `status`, `conversation_id`, `to_service`, `created_at`.
   - `orchestra_replies`: `request_id` PK FK, `body`, `usage` JSON, `created_at`, `delivered_ref`, `schema_version`.
   - `orchestra_approvals`: `id` bigserial PK, `subject_id`, `subject`, `verdict`, `note`, `operator`, `decided_at`, `step_index`, `schema_version`. Indexed by `subject_id`.
-  - `orchestra_queue`: `req_id` PK, `node`, `enqueued_at`, `claimed_at` nullable, `lease_until` nullable. Index on `(node, enqueued_at)`.
+  - `orchestra_queue`: `req_id` PK, `seq` identity, `node`, `enqueued_at`, `claimed_at` nullable, `lease_until` nullable. Index on `(node, seq)`.
   - `orchestra_trace`: `seq` BigInteger identity (`start=0, minvalue=0`) PK, `ts`, `type`, `subject_ids` JSON, `payload` JSON, `usage` JSON nullable, `schema_version`. A GIN index on `subject_ids`.
   - `orchestra_contracts`: `id` PK, `name`, `parties` JSON, `text`, `version`, `status`, `endorsed_by` JSON, `source_request_ids` JSON, `created_at`, `schema_version`.
   - `orchestra_decisions`: `id` PK, `scope`, `text`, `source`, `created_at`, `schema_version`.
@@ -264,7 +264,7 @@
 **Interfaces:**
 - Produces `PgQueue(session, lease: timedelta = QUEUE_LEASE)`:
   - `enqueue` inserts a row (`ON CONFLICT DO NOTHING`; an id already present raises `ValueError`) and issues `pg_notify('orchestra_queue', node)`. Claims are ordered by an identity `seq` column, which is exact FIFO even within one transaction *(Task 5 review)*.
-  - `claim(node, now)` uses a CTE: `SELECT req_id … WHERE node = :node AND claimed_at IS NULL ORDER BY enqueued_at, req_id LIMIT 1 FOR UPDATE SKIP LOCKED`, then `UPDATE` to set `claimed_at = :now` and `lease_until = :now + lease`.
+  - `claim(node, now)` uses a CTE: `SELECT req_id … WHERE node = :node AND claimed_at IS NULL ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED`, then `UPDATE` to set `claimed_at = :now` and `lease_until = :now + lease`.
   - `extend` updates the lease where it is claimed; if 0 rows change it raises `KeyError`.
   - `ack` deletes where it is claimed; if 0 rows change it raises `KeyError`.
   - `reap(now)` runs `DELETE … WHERE claimed_at IS NOT NULL AND lease_until <= :now RETURNING req_id`.
