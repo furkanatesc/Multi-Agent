@@ -18,7 +18,6 @@ from typing import Any
 import psycopg.errors
 import pytest
 from fastapi.testclient import TestClient
-from httpx import Response
 from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
@@ -147,7 +146,7 @@ def test_writer_queues_behind_trace_lock_instead_of_deadlocking(
     assert not worker.is_alive()
 
     [resp] = out
-    assert isinstance(resp, Response), repr(resp)
+    assert not isinstance(resp, BaseException), repr(resp)
     assert resp.status_code == 409
     assert resp.json() == {"error": "rejected -> decide"}
 
@@ -317,7 +316,7 @@ def test_sweep_db_error_logs_no_body(
 # -- I3: PATCH /services ----------------------------------------------------------
 
 
-def _patch(client: TestClient, body: dict[str, str]) -> Response:
+def _patch(client: TestClient, body: dict[str, str]) -> Any:
     return client.patch(f"{PREFIX}/services/svc-a", headers=AUTH, json=body)
 
 
@@ -340,7 +339,7 @@ def test_concurrent_patches_both_survive(hub: Hub, client: TestClient) -> None:
     worker.join(timeout=10)
     assert not worker.is_alive()
     [resp] = out
-    assert isinstance(resp, Response), repr(resp)
+    assert not isinstance(resp, BaseException), repr(resp)
     assert resp.status_code == 200
     assert (resp.json()["policy"], resp.json()["memory"]) == ("approved", "exclude")
 
@@ -371,7 +370,7 @@ def test_patch_reads_the_row_under_lock(
     worker.join(timeout=10)
     assert not worker.is_alive()
     [resp] = out
-    assert isinstance(resp, Response), repr(resp)
+    assert not isinstance(resp, BaseException), repr(resp)
     assert resp.status_code == 200
     assert (resp.json()["policy"], resp.json()["memory"]) == ("approved", "exclude")
     assert _stored_toggles(hub) == ("approved", "exclude")
