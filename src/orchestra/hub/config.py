@@ -48,7 +48,9 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     would hide where a value came from, and merge keys bypass the duplicate
     check)."""
 
-    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+    # Untyped on purpose: the types-PyYAML stub signature of compose_node
+    # changed between releases; Any keeps the override valid for both.
+    def compose_node(self, parent: Any, index: Any) -> Any:
         event = self.peek_event()  # type: ignore[no-untyped-call]
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
             raise _Unsupported(event.start_mark)

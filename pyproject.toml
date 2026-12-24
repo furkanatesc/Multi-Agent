@@ -45,7 +45,7 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "mypy==2.5.0",
     "ruff==0.17.8",
-    "types-pyyaml>=6.0.12.9",
+    "types-pyyaml==6.0.12.20260518",
 ]
 
 [tool.setuptools.packages.find]
