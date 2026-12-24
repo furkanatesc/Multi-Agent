@@ -337,7 +337,7 @@ Multi-Agent/
 | Faz | Kapsam | Durum |
 |-----|--------|-------|
 | P0 Core | Saf çekirdek: domain, yaşam döngüsü, plan/aksiyon onayı, bütçe, kontrat & karar, in-memory adapter'lar | ✅ Tamamlandı (PR #19) |
-| P1 Hub | Postgres adapter'ları (koşullu update + unit of work), pgvector `MemoryStore` + yerel `Embedder`, `Redactor`, FastAPI hub API + WS, kuyruk kiralama + zaman aşımı, operatör kimliği — plan: `docs/superpowers/plans/2026-12-22-orchestra-p1-hub.md` | 🔄 PR açık |
+| P1 Hub | Postgres adapter'ları (koşullu update + unit of work), pgvector `MemoryStore` + yerel `Embedder`, `Redactor`, FastAPI hub API + WS, kuyruk kiralama + zaman aşımı, operatör kimliği — plan: `docs/superpowers/plans/2026-12-22-orchestra-p1-hub.md` | ✅ Tamamlandı (PR #20) |
 | P2 Node | Windows node daemon, `NodeTransport`, `AgentRuntime`, worktree yaşam döngüsü, `escalate_to_plan`, istek başına token/USD limiti (P1'den taşındı), node uç noktaları | ⏳ Planlı |
 | P3 Dashboard | Servis haritası, konuşma/trace, onaylar, politika, kullanım, hafıza araması (EVA-UI `modern`) | ⏳ Planlı |
 | P4 Pilot | Argus, YasamBildirim, YasamPanel (hastane PC'si); sonra Linux-Server ve pano repoları | ⏳ Planlı |
