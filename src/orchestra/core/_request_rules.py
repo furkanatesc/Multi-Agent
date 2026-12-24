@@ -13,7 +13,7 @@ from src.orchestra.core.policy import (
     initial_status,
     needs_approval,
 )
-from src.orchestra.core.ports import MessageQueue
+from src.orchestra.core.ports import MessageQueue, RequestRepository
 from src.orchestra.core.types import (
     InvalidTransition,
     OrchestraError,
@@ -46,6 +46,12 @@ def check_replay(
     same = (existing.from_service, existing.to_service, existing.kind, existing.body)
     if same != (from_service, to_service, kind, body):
         raise OrchestraError("idempotency_conflict")
+
+
+def require_operator(operator: str) -> None:
+    """Every approval names a human operator; blank names are refused."""
+    if not operator.strip():
+        raise OrchestraError("operator_required")
 
 
 def check_hold(req: Request, step_index: int | None) -> None:
@@ -84,17 +90,36 @@ def check_action_step(req: Request, step_index: int) -> None:
         raise OrchestraError("invalid_step_index")
 
 
-def ack_claim(queue: MessageQueue, req_id: RequestId, misuse: str) -> None:
-    """Ack a claim that must be held; a missing claim is a misuse."""
+def ack_claim(
+    queue: MessageQueue, req_id: RequestId, now: datetime, misuse: str
+) -> None:
+    """Ack a claim that must be held; a missing or expired claim is a misuse."""
     try:
-        queue.ack(req_id)
+        queue.ack(req_id, now)
     except KeyError:
         raise InvalidTransition(misuse) from None
 
 
-def release_claim(queue: MessageQueue, req_id: RequestId) -> None:
-    """Ack a claim if held (completion, failure and cancel are always recordable)."""
+def extend_claim(queue: MessageQueue, req_id: RequestId, now: datetime) -> None:
+    """Renew a held claim; a missing or expired claim is a misuse."""
     try:
-        queue.ack(req_id)
+        queue.extend(req_id, now)
+    except KeyError:
+        raise InvalidTransition("heartbeat_without_claim") from None
+
+
+def reap_claims(
+    queue: MessageQueue, requests: RequestRepository, now: datetime
+) -> list[Request]:
+    """Reap expired leases; return the PLANNING/RUNNING requests that held them."""
+    live = (RequestStatus.PLANNING, RequestStatus.RUNNING)
+    found = (requests.get(req_id) for req_id in queue.reap(now))
+    return [r for r in found if r is not None and r.status in live]
+
+
+def release_claim(queue: MessageQueue, req_id: RequestId, now: datetime) -> None:
+    """Ack a claim if held (failure and cancel are always recordable)."""
+    try:
+        queue.ack(req_id, now)
     except KeyError:
         pass

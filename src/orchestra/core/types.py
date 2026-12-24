@@ -15,6 +15,7 @@ ConversationId = str
 
 MAX_CHAIN_DEPTH = 5
 APPROVAL_TTL = timedelta(hours=24)
+QUEUE_LEASE = timedelta(minutes=10)
 WORKTREE_TTL = timedelta(days=14)
 
 
@@ -91,6 +92,10 @@ class UnknownService(OrchestraError):  # noqa: N818
 
 class PlanRequired(OrchestraError):  # noqa: N818
     """A plan is required before this operation."""
+
+
+class ConcurrentUpdate(OrchestraError):  # noqa: N818
+    """A stored record changed since it was read (optimistic concurrency)."""
 
 
 @dataclass(frozen=True)
@@ -198,6 +203,7 @@ class Approval:
     verdict: Verdict
     note: str
     decided_at: datetime
+    operator: str
     step_index: int | None = None
 
 

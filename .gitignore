@@ -71,3 +71,6 @@ yarn-error.log*
 dist/
 dist-ssr/
 *.local
+
+# Orchestra hub: real host config (see orchestra.example.yaml)
+orchestra.yaml

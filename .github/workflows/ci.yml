@@ -16,7 +16,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16-alpine
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -32,6 +32,7 @@ jobs:
     env:
       # Matches src/core/config.py defaults and the postgres service above.
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/multi_agent_db
+      ORCHESTRA_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/multi_agent_db
       # Keep tracing off in CI (no key) to avoid LangSmith network noise.
       LANGSMITH_TRACING: "false"
 

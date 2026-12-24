@@ -8,11 +8,23 @@ the background and returns ``{project_id, mode}`` immediately. The run streams
 over ``WS /api/projects/{id}/stream`` (history replay + live). HITL gates pause
 the run; ``POST /api/hitl/{id}/approve`` resumes it. ``mode=demo`` uses a keyless
 stub graph so the dashboard is demoable without API keys or Docker.
+
+Orchestra hub (P1): only with ``ORCHESTRA_ENABLED=true`` does
+:func:`create_app` build the hub on ``DATABASE_URL`` (its own engine, with
+SQL parameters hidden from errors and logs), seed it, mount the
+operator/dashboard API at ``/api/orchestra`` and run the sweeper every
+``ORCHESTRA_SWEEP_SECONDS`` for the app's lifetime. A bad ``orchestra.yaml``,
+a blank ``ORCHESTRA_OPERATOR_NAME`` (when enabled) or any malformed
+``ORCHESTRA_*`` variable (even when disabled, e.g. ``ORCHESTRA_ENABLED=maybe``)
+raises ``ConfigError`` here, so the process does not start.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
 from typing import Any, Literal, Optional
 from uuid import uuid4
@@ -20,13 +32,18 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import Engine
 
 from src.api.run_manager import RunManager
 from src.api.streaming import resume_pipeline, run_pipeline
 from src.core.config import settings
-from src.db.session import get_memory_checkpointer
+from src.core.logging import logger
+from src.db.session import get_memory_checkpointer, to_sqlalchemy_url
 from src.observability import metrics
 from src.observability.langsmith_tracer import configure_tracing, is_tracing_enabled
+from src.orchestra.hub.api import build_orchestra_router
+from src.orchestra.hub.composition import Hub, build_hub, hub_engine
+from src.orchestra.hub.settings import startup_settings
 from src.orchestrator.demo import build_demo_graph
 from src.orchestrator.graph import build_graph
 from src.orchestrator.state import UserRequest, create_initial_state
@@ -46,9 +63,52 @@ def _thread_config(project_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": project_id}}
 
 
+async def _sweep_forever(hub: Hub, interval: float) -> None:
+    """Sweep now, then every `interval` seconds; a failed sweep is logged."""
+    while True:
+        try:
+            await asyncio.to_thread(hub.sweep)
+        except Exception:
+            logger.exception("orchestra.sweep_failed")
+        await asyncio.sleep(interval)
+
+
+def _orchestra_lifespan(
+    hub: Hub,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(_sweep_forever(hub, hub.settings.SWEEP_SECONDS))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    return lifespan
+
+
+def get_hub_engine() -> Engine:
+    """The hub's own engine on ``DATABASE_URL``: unlike the app's default
+    engine it hides SQL parameters (request bodies) from DB errors and logs."""
+    return hub_engine(to_sqlalchemy_url(settings.DATABASE_URL))
+
+
+def _build_orchestra() -> Optional[Hub]:
+    """The seeded hub when ``ORCHESTRA_ENABLED``; ConfigError if it must not start."""
+    hub_settings = startup_settings()
+    if not hub_settings.ENABLED:
+        return None
+    hub = build_hub(hub_settings, get_hub_engine())
+    hub.seed()
+    return hub
+
+
 def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
     """Construct and configure the FastAPI application."""
     configure_tracing()
+    hub = _build_orchestra()
     real_graph = build_graph(checkpointer=checkpointer or get_memory_checkpointer())
     manager = RunManager()
     # Per-app map of project_id -> compiled graph (demo graphs are per-run).
@@ -58,6 +118,7 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
         title="Multi-Agent Mobile App Development System",
         description="Autonomous multi-agent pipeline API.",
         version="0.6.0",
+        lifespan=None if hub is None else _orchestra_lifespan(hub),
     )
     app.state.demo_delay = _DEFAULT_DEMO_DELAY
 
@@ -184,6 +245,10 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
         )
         return {"project_id": project_id, "accepted": True}
 
+    if hub is not None:
+        app.include_router(
+            build_orchestra_router(hub), prefix="/api/orchestra", tags=["orchestra"]
+        )
     return app
 
 

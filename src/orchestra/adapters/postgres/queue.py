@@ -1,0 +1,109 @@
+"""Postgres MessageQueue on ``orchestra_queue``: SKIP LOCKED claims with leases.
+
+Enqueue issues NOTIFY orchestra_queue with the node name as payload.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
+
+from sqlalchemy import CursorResult, TextClause, text
+from sqlalchemy.orm import Session
+
+from src.orchestra.core.types import QUEUE_LEASE, NodeName, RequestId
+
+QUEUE_CHANNEL = "orchestra_queue"
+
+# FIFO is the identity `seq`; enqueued_at is for display only. A present id
+# (pending or claimed) inserts nothing: ON CONFLICT does not abort the
+# transaction, so the ValueError leaves the unit of work usable.
+_ENQUEUE = text(
+    """
+    INSERT INTO orchestra_queue (req_id, node, enqueued_at)
+    VALUES (:req_id, :node, now())
+    ON CONFLICT (req_id) DO NOTHING
+    RETURNING req_id
+    """
+)
+_NOTIFY = text("SELECT pg_notify(:channel, :node)")
+_CLAIM = text(
+    """
+    WITH next AS (
+        SELECT req_id FROM orchestra_queue
+         WHERE node = :node AND claimed_at IS NULL
+         ORDER BY seq
+         LIMIT 1
+           FOR UPDATE SKIP LOCKED
+    )
+    UPDATE orchestra_queue AS q
+       SET claimed_at = :now, lease_until = :lease_until
+      FROM next
+     WHERE q.req_id = next.req_id
+    RETURNING q.req_id
+    """
+)
+# "Held" = claimed with a lease still running; an ended lease fails closed.
+_EXTEND = text(
+    """
+    UPDATE orchestra_queue SET lease_until = :lease_until
+     WHERE req_id = :req_id AND claimed_at IS NOT NULL AND lease_until > :now
+    """
+)
+_ACK = text(
+    """
+    DELETE FROM orchestra_queue
+     WHERE req_id = :req_id AND claimed_at IS NOT NULL AND lease_until > :now
+    """
+)
+_REAP = text(
+    """
+    DELETE FROM orchestra_queue
+     WHERE claimed_at IS NOT NULL AND lease_until <= :now
+    RETURNING req_id
+    """
+)
+
+
+class PgQueue:
+    """Never commits; the caller's unit of work owns the transaction, and
+    listeners get the NOTIFY when it commits. Time comes in through `now`."""
+
+    def __init__(self, session: Session, lease: timedelta = QUEUE_LEASE) -> None:
+        self._s = session
+        self._lease = lease
+
+    def enqueue(self, req_id: RequestId, node: NodeName) -> None:
+        inserted = self._s.execute(_ENQUEUE, {"req_id": req_id, "node": node})
+        if inserted.scalar_one_or_none() is None:
+            raise ValueError(f"already queued or claimed: {req_id}")
+        self._s.execute(_NOTIFY, {"channel": QUEUE_CHANNEL, "node": node})
+
+    def claim(self, node: NodeName, now: datetime) -> RequestId | None:
+        params = {"node": node, "now": now, "lease_until": now + self._lease}
+        return self._s.execute(_CLAIM, params).scalar_one_or_none()
+
+    def _on_held(
+        self, stmt: TextClause, params: Mapping[str, object], req_id: RequestId
+    ) -> None:
+        result = cast("CursorResult[Any]", self._s.execute(stmt, params))
+        if result.rowcount == 0:
+            raise KeyError(req_id)  # not claimed, or its lease has ended
+
+    def ack(self, req_id: RequestId, now: datetime) -> None:
+        self._on_held(_ACK, {"req_id": req_id, "now": now}, req_id)
+
+    def extend(self, req_id: RequestId, now: datetime) -> None:
+        params = {"req_id": req_id, "now": now, "lease_until": now + self._lease}
+        self._on_held(_EXTEND, params, req_id)
+
+    def reap(self, now: datetime) -> list[RequestId]:
+        return list(self._s.scalars(_REAP, {"now": now}))
+
+
+if TYPE_CHECKING:
+    from src.orchestra.core import ports as _p
+
+    def _conforms(s: Session) -> _p.MessageQueue:
+        return PgQueue(s)

@@ -8,12 +8,18 @@ orchestration graph runs offline and deterministically — the real, LLM-backed
 directly are unaffected.
 """
 
+import os
 from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage
 
 from src.orchestrator.state import AgentState
+
+# A developer .env with ORCHESTRA_ENABLED=true must not turn the hub on in
+# tests (``src.api.main`` builds an app at import). The variable beats .env;
+# hub tests that need the hub set it explicitly.
+os.environ["ORCHESTRA_ENABLED"] = "false"
 
 
 @pytest.fixture(autouse=True)

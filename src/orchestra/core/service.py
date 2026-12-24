@@ -12,7 +12,10 @@ from src.orchestra.core._request_rules import (
     check_action_step,
     check_hold,
     check_replay,
+    extend_claim,
+    reap_claims,
     release_claim,
+    require_operator,
     utc_day,
 )
 from src.orchestra.core.knowledge import KnowledgeService
@@ -20,6 +23,7 @@ from src.orchestra.core.lifecycle import transition
 from src.orchestra.core.policy import ActionCheck, check_action, initial_status
 from src.orchestra.core.ports import (
     ApprovalChannel,
+    ApprovalStore,
     Clock,
     IdGenerator,
     KnowledgeRepository,
@@ -77,6 +81,7 @@ class OrchestrationService:
         *,
         registry: ServiceRegistry,
         requests: RequestRepository,
+        approval_store: ApprovalStore,
         queue: MessageQueue,
         trace: TraceStore,
         approvals: ApprovalChannel,
@@ -89,6 +94,7 @@ class OrchestrationService:
     ) -> None:
         self._registry = registry
         self._requests = requests
+        self._approval_store = approval_store
         self._queue = queue
         self._trace = trace
         self._approvals = approvals
@@ -100,7 +106,7 @@ class OrchestrationService:
         self._knowledge_service = KnowledgeService(
             registry=registry,
             knowledge=knowledge,
-            requests=requests,
+            approval_store=approval_store,
             trace=trace,
             approvals=approvals,
             clock=clock,
@@ -119,7 +125,7 @@ class OrchestrationService:
         idempotency_key: str,
         parent_id: RequestId | None = None,
     ) -> Request:
-        existing = self._requests.by_idempotency_key(idempotency_key)
+        existing = self._requests.by_idempotency_key(from_service, idempotency_key)
         if existing is not None:
             check_replay(
                 existing,
@@ -208,7 +214,7 @@ class OrchestrationService:
         now = self._clock.now()
         plan = Plan(req.id, tuple(steps), risk_notes, now)
         moved = transition(req, _S.AWAITING_APPROVAL, now)
-        ack_claim(self._queue, req.id, "plan_before_claim")
+        ack_claim(self._queue, req.id, now, "plan_before_claim")
         moved = replace(moved, plan=plan, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
@@ -219,13 +225,15 @@ class OrchestrationService:
         self,
         req_id: RequestId,
         verdict: Verdict,
+        *,
+        operator: str,
         note: str = "",
         step_index: int | None = None,
     ) -> Request:
+        require_operator(operator)
         if verdict is not Verdict.APPROVE and verdict is not Verdict.REJECT:
             raise OrchestraError("unknown_verdict")
-        self.expire_overdue()
-        req = self._get(req_id)
+        req = self._expire_if_overdue(self._get(req_id))
         if req.status is not _S.AWAITING_APPROVAL:
             raise InvalidTransition(f"{req.status} -> decide")
         check_hold(req, step_index)
@@ -238,8 +246,8 @@ class OrchestrationService:
         node = self._node_of(moved) if moved.status in _ENQUEUED else None
         self._requests.update(moved)
         subject = ApprovalSubject.PLAN if step_index is None else ApprovalSubject.ACTION
-        self._requests.add_approval(
-            Approval(req.id, subject, verdict, note, now, step_index)
+        self._approval_store.add_approval(
+            Approval(req.id, subject, verdict, note, now, operator, step_index)
         )
         if node is not None:
             self._queue.enqueue(moved.id, node)
@@ -270,7 +278,7 @@ class OrchestrationService:
         reason = f"action:{step_index}"
         moved = transition(req, _S.AWAITING_APPROVAL, now, reason=reason)
         check_action_step(req, step_index)
-        ack_claim(self._queue, req.id, "action_without_claim")
+        ack_claim(self._queue, req.id, now, "action_without_claim")
         moved = replace(moved, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
         self._approvals.notify_pending(moved)
@@ -278,17 +286,24 @@ class OrchestrationService:
         return moved
 
     def cancel(self, req_id: RequestId, *, operator: str, note: str = "") -> Request:
-        """Operator cancels a request that has not started running."""
-        req = self._get(req_id)
+        """Operator cancels a request that has not started running.
+
+        An overdue request is expired instead and returned as EXPIRED.
+        """
+        require_operator(operator)
+        req = self._expire_if_overdue(self._get(req_id))
+        if req.status is _S.EXPIRED:
+            return req
         if req.status not in _CANCELLABLE:
             raise InvalidTransition(f"{req.status} -> cancel")
         now = self._clock.now()
         moved = transition(req, _S.REJECTED, now, reason="cancelled")
         self._requests.update(moved)
-        self._requests.add_approval(
-            Approval(req.id, ApprovalSubject.PLAN, Verdict.REJECT, note, now)
+        self._approval_store.add_approval(
+            Approval(req.id, ApprovalSubject.PLAN, Verdict.REJECT, note, now, operator)
         )
-        release_claim(self._queue, req.id)  # unclaimed entries are skipped by claim
+        # unclaimed entries are skipped by claim
+        release_claim(self._queue, req.id, now)
         self._emit(
             "request.cancelled",
             moved,
@@ -299,10 +314,10 @@ class OrchestrationService:
     # -- execution ------------------------------------------------------------
 
     def claim(self, node: NodeName) -> Request | None:
-        while (req_id := self._queue.claim(node)) is not None:
+        while (req_id := self._queue.claim(node, self._clock.now())) is not None:
             req = self._requests.get(req_id)
             if req is None or req.status not in _ENQUEUED:
-                self._queue.ack(req_id)  # stale entry (expired, rejected, ...)
+                self._queue.ack(req_id, self._clock.now())  # stale entry
                 continue
             if req.status is _S.PLANNING:
                 self._emit("request.planning", req, {"node": node})
@@ -325,10 +340,10 @@ class OrchestrationService:
         moved = transition(req, _S.DELIVERED if delivered_ref else _S.ANSWERED, now)
         priced = self._prices.price(usage)
         reply = Reply(req.id, body, priced, now, delivered_ref)
+        ack_claim(self._queue, req.id, now, "claim_lost")  # before any write
         self._requests.update(moved)
         self._requests.add_reply(reply)
         self._ledger.record(req.to_service, priced, now)
-        release_claim(self._queue, req.id)
         self._emit(
             "request.completed",
             moved,
@@ -339,23 +354,57 @@ class OrchestrationService:
 
     def fail(self, req_id: RequestId, error: str) -> Request:
         req = self._get(req_id)
-        moved = transition(req, _S.FAILED, self._clock.now(), reason=error)
+        now = self._clock.now()
+        moved = transition(req, _S.FAILED, now, reason=error)
         self._requests.update(moved)
-        release_claim(self._queue, req.id)
+        release_claim(self._queue, req.id, now)
         self._emit("request.failed", moved, {"error": error})
         return moved
 
-    def expire_overdue(self) -> list[Request]:
+    def heartbeat(self, req_id: RequestId) -> Request:
+        """Renew the claim lease of a PLANNING or RUNNING request (not traced)."""
+        req = self._get(req_id)
+        if req.status not in (_S.PLANNING, _S.RUNNING):
+            raise InvalidTransition(f"{req.status} -> heartbeat")
+        extend_claim(self._queue, req_id, self._clock.now())
+        return req
+
+    def reap_stalled(self) -> list[Request]:
+        """Fail PLANNING/RUNNING requests whose claim lease ran out.
+
+        Must run inside one unit of work: the queue removal and the request
+        failures commit together.
+        """
         now = self._clock.now()
+        failed: list[Request] = []
+        for req in reap_claims(self._queue, self._requests, now):
+            moved = transition(req, _S.FAILED, now, reason="lease_expired")
+            self._requests.update(moved)
+            self._emit("request.failed", moved, {"error": "lease_expired"})
+            failed.append(moved)
+        return failed
+
+    def expire_overdue(self) -> list[Request]:
+        """Expire every overdue request (the sweeper's global pass)."""
         expired: list[Request] = []
         for status in _EXPIRABLE:
             for req in self._requests.list(status):
-                if req.deadline is not None and req.deadline < now:
-                    moved = transition(req, _S.EXPIRED, now, reason="deadline_passed")
-                    self._requests.update(moved)
-                    self._emit("request.expired", moved, {})
+                moved = self._expire_if_overdue(req)
+                if moved is not req:
                     expired.append(moved)
         return expired
+
+    def _expire_if_overdue(self, req: Request) -> Request:
+        """`req` expired (written and traced) if it is past its deadline,
+        otherwise `req` itself. Operator calls expire only their own target,
+        so an unrelated request never makes them conflict with the sweeper."""
+        now = self._clock.now()
+        if req.status not in _EXPIRABLE or req.deadline is None or req.deadline >= now:
+            return req
+        moved = transition(req, _S.EXPIRED, now, reason="deadline_passed")
+        self._requests.update(moved)
+        self._emit("request.expired", moved, {})
+        return moved
 
     def authorize_action(
         self, req_id: RequestId, category: StepCategory, target: str
@@ -397,9 +446,11 @@ class OrchestrationService:
         return self._knowledge_service.endorse_contract(contract_id, service)
 
     def decide_contract(
-        self, contract_id: str, verdict: Verdict, note: str = ""
+        self, contract_id: str, verdict: Verdict, *, operator: str, note: str = ""
     ) -> Contract:
-        return self._knowledge_service.decide_contract(contract_id, verdict, note)
+        return self._knowledge_service.decide_contract(
+            contract_id, verdict, operator=operator, note=note
+        )
 
     def binding_contracts(self, service: ServiceName) -> list[Contract]:
         return self._knowledge_service.binding_contracts(service)

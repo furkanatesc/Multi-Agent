@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-import builtins
+import hashlib
+import math
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from src.orchestra.core.memory import (
+    MemoryChunk,
+    MemoryHit,
+    MemoryKind,
+    validate_source,
+)
 from src.orchestra.core.types import (
+    QUEUE_LEASE,
     Approval,
     Contract,
     DecisionRecord,
@@ -76,21 +84,20 @@ class InMemoryRequests:
     def __init__(self) -> None:
         self._requests: dict[RequestId, Request] = {}
         self._replies: dict[RequestId, Reply] = {}
-        self._approvals: dict[str, list[Approval]] = defaultdict(list)
 
     def add(self, req: Request) -> None:
         if req.id in self._requests:
             raise ValueError(f"duplicate request id: {req.id}")
-        if self.by_idempotency_key(req.idempotency_key) is not None:
+        if self.by_idempotency_key(req.from_service, req.idempotency_key) is not None:
             raise ValueError(f"duplicate idempotency key: {req.idempotency_key}")
         self._requests[req.id] = req
 
     def get(self, id: RequestId) -> Request | None:  # noqa: A002
         return self._requests.get(id)
 
-    def by_idempotency_key(self, key: str) -> Request | None:
+    def by_idempotency_key(self, from_service: ServiceName, key: str) -> Request | None:
         for req in self._requests.values():
-            if req.idempotency_key == key:
+            if req.from_service == from_service and req.idempotency_key == key:
                 return req
         return None
 
@@ -105,36 +112,66 @@ class InMemoryRequests:
         ]
 
     def add_reply(self, reply: Reply) -> None:
+        if reply.request_id in self._replies:
+            raise ValueError(f"duplicate reply: {reply.request_id}")
         self._replies[reply.request_id] = reply
 
     def get_reply(self, id: RequestId) -> Reply | None:  # noqa: A002
         return self._replies.get(id)
 
+
+class InMemoryApprovals:
+    def __init__(self) -> None:
+        self._approvals: dict[str, list[Approval]] = defaultdict(list)
+
     def add_approval(self, a: Approval) -> None:
         self._approvals[a.request_id].append(a)
 
-    def approvals_for(self, id: str) -> builtins.list[Approval]:  # noqa: A002
-        return list(self._approvals.get(id, []))
+    def approvals_for(self, subject_id: str) -> list[Approval]:
+        return list(self._approvals.get(subject_id, []))
 
 
 class InMemoryQueue:
-    def __init__(self) -> None:
+    """Time comes in through the `now` arguments; the queue has no clock."""
+
+    def __init__(self, lease: timedelta = QUEUE_LEASE) -> None:
+        self._lease = lease
         self._pending: dict[NodeName, deque[RequestId]] = defaultdict(deque)
-        self._claimed: set[RequestId] = set()
+        self._queued: set[RequestId] = set()  # pending on some node
+        self._claimed: dict[RequestId, datetime] = {}  # id -> lease end
 
     def enqueue(self, req_id: RequestId, node: NodeName) -> None:
+        if req_id in self._queued or req_id in self._claimed:
+            raise ValueError(f"already queued or claimed: {req_id}")
+        self._queued.add(req_id)
         self._pending[node].append(req_id)
 
-    def claim(self, node: NodeName) -> RequestId | None:
+    def claim(self, node: NodeName, now: datetime) -> RequestId | None:
         queue = self._pending.get(node)
         if not queue:
             return None
         req_id = queue.popleft()
-        self._claimed.add(req_id)
+        self._queued.discard(req_id)
+        self._claimed[req_id] = now + self._lease
         return req_id
 
-    def ack(self, req_id: RequestId) -> None:
-        self._claimed.remove(req_id)  # KeyError if not currently claimed
+    def _require_held(self, req_id: RequestId, now: datetime) -> None:
+        if self._claimed[req_id] <= now:  # KeyError if not claimed
+            raise KeyError(req_id)  # lease ended: no longer held, reap returns it
+
+    def ack(self, req_id: RequestId, now: datetime) -> None:
+        self._require_held(req_id, now)
+        del self._claimed[req_id]
+
+    def extend(self, req_id: RequestId, now: datetime) -> None:
+        self._require_held(req_id, now)
+        self._claimed[req_id] = now + self._lease
+
+    def reap(self, now: datetime) -> list[RequestId]:
+        expired = [r for r, end in self._claimed.items() if end <= now]
+        for req_id in expired:
+            del self._claimed[req_id]
+        return expired
 
 
 class InMemoryTrace:
@@ -217,16 +254,120 @@ class InMemoryUsageLedger:
         return self._totals.get((service, day), Usage())
 
 
+class HashEmbedder:
+    """Deterministic token-hash bag-of-words, L2-normalised.
+
+    A test double: it is NOT semantic (only shared tokens score), so never use
+    it outside tests and local runs.
+    """
+
+    def __init__(self, dim: int = 384) -> None:
+        self._dim = dim
+
+    @property
+    def dim(self) -> int:
+        return self._dim
+
+    def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        return [self._one(t) for t in texts]
+
+    def _one(self, text: str) -> tuple[float, ...]:
+        vec = [0.0] * self._dim
+        for token in text.casefold().split():
+            digest = hashlib.sha256(token.encode("utf-8")).digest()
+            vec[int.from_bytes(digest[:8], "big") % self._dim] += 1.0
+        norm = math.sqrt(sum(x * x for x in vec))
+        if norm == 0.0:
+            return tuple(vec)
+        return tuple(x / norm for x in vec)
+
+
+class InMemoryMemoryStore:
+    """Brute-force cosine search; vectors must have length `dim`."""
+
+    def __init__(self, dim: int = 384) -> None:
+        self._dim = dim
+        self._rows: dict[
+            tuple[ServiceName, MemoryKind, str],
+            list[tuple[MemoryChunk, tuple[float, ...]]],
+        ] = {}
+
+    def _check(self, vector: Sequence[float]) -> None:
+        if len(vector) != self._dim:
+            raise ValueError(f"vector length {len(vector)} != dim {self._dim}")
+
+    def replace_source(
+        self,
+        service: ServiceName,
+        kind: MemoryKind,
+        source_ref: str,
+        chunks: Sequence[MemoryChunk],
+        vectors: Sequence[tuple[float, ...]],
+    ) -> None:
+        validate_source(service, kind, source_ref, chunks, vectors)
+        for v in vectors:
+            self._check(v)
+        key = (service, kind, source_ref)
+        self._rows.pop(key, None)
+        if chunks:
+            self._rows[key] = list(zip(chunks, vectors, strict=True))
+
+    def delete_service(self, service: ServiceName) -> int:
+        doomed = [key for key in self._rows if key[0] == service]
+        removed = sum(len(self._rows[key]) for key in doomed)
+        for key in doomed:
+            del self._rows[key]
+        return removed
+
+    def search(
+        self,
+        vector: tuple[float, ...],
+        *,
+        k: int,
+        service: ServiceName | None,
+        kind: MemoryKind | None = None,
+    ) -> list[MemoryHit]:
+        if k < 1:
+            raise ValueError("k must be >= 1")
+        self._check(vector)
+        qn = math.sqrt(sum(x * x for x in vector))
+        hits: list[MemoryHit] = []
+        for rows in self._rows.values():
+            for chunk, vec in rows:
+                if service is not None and chunk.service != service:
+                    continue
+                if kind is not None and chunk.kind != kind:
+                    continue
+                vn = math.sqrt(sum(x * x for x in vec))
+                dot = sum(a * b for a, b in zip(vector, vec, strict=True))
+                score = dot / (qn * vn) if qn and vn else 0.0
+                hits.append(MemoryHit(chunk=chunk, score=score))
+        hits.sort(
+            key=lambda h: (
+                -h.score,
+                h.chunk.service,
+                str(h.chunk.kind),
+                h.chunk.source_ref,
+                h.chunk.chunk_index,
+            )
+        )
+        return hits[:k]
+
+
 if TYPE_CHECKING:
     # Static conformance: mypy --strict flags any signature drift vs. the ports.
+    from src.orchestra.core import memory as _m
     from src.orchestra.core import ports as _p
 
     _clock: _p.Clock = FixedClock(datetime(2026, 1, 1, tzinfo=UTC))
     _ids: _p.IdGenerator = SequentialIds()
     _registry: _p.ServiceRegistry = InMemoryRegistry()
     _requests: _p.RequestRepository = InMemoryRequests()
+    _approval_store: _p.ApprovalStore = InMemoryApprovals()
     _queue: _p.MessageQueue = InMemoryQueue()
     _trace: _p.TraceStore = InMemoryTrace()
     _channel: _p.ApprovalChannel = RecordingApprovalChannel()
     _knowledge: _p.KnowledgeRepository = InMemoryKnowledge()
     _ledger: _p.UsageLedger = InMemoryUsageLedger()
+    _embedder: _m.Embedder = HashEmbedder()
+    _memory_store: _m.MemoryStore = InMemoryMemoryStore()

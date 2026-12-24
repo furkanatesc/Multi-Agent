@@ -1,0 +1,58 @@
+# Orchestra hub configuration (example).
+# Copy to orchestra.yaml (gitignored: it holds real host config) and edit.
+# Services are data: names, nodes, budgets, prices and redaction live here,
+# never in code. Enum values are lower-case and case-sensitive.
+# Plain YAML only: anchors/aliases/merge keys are not supported (&x, *x, <<:);
+# the loader refuses them, as it refuses duplicate keys.
+schema_version: 1
+
+nodes:
+  - name: node-1
+    os: linux
+    billing: subscription   # subscription (token caps) | api (USD caps)
+  - name: node-2
+    os: windows
+    billing: api
+
+# Seeding inserts missing services only; after that the dashboard owns
+# policy and memory toggles (differences are logged as drift).
+services:
+  - name: svc-a
+    node: node-1
+    path: /srv/svc-a
+    description: Example service A
+    docs: [CLAUDE.md]
+    policy: approved        # approved | automatic
+    memory: include         # include | exclude
+    tags: [backend]
+  - name: svc-b
+    node: node-1
+    path: /srv/svc-b
+    description: Example service B
+    policy: automatic
+  - name: svc-c
+    node: node-2
+    path: C:/services/svc-c
+    description: Example service C
+    memory: exclude
+
+# Optional per-service daily caps; the node's billing mode picks the cap.
+budgets:
+  svc-a:
+    daily_tokens: 2000000
+  svc-c:
+    daily_usd: 5.0
+
+prices:
+  version: "example-1"
+  models:
+    example-model:
+      input_per_mtok: 3.0
+      output_per_mtok: 15.0
+      cache_per_mtok: 0.3
+
+# Extra regex patterns redacted as [AD] before memory ingestion; TCKN, phone,
+# e-mail and IBAN are always redacted. allow_list words are kept.
+redaction:
+  name_patterns: []
+  allow_list: []
