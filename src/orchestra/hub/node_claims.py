@@ -8,8 +8,9 @@ hits are searched afterwards on the read path, because searching embeds the
 query and embedding never runs inside a write unit of work; a failed search
 only leaves ``context.memory`` empty.
 
-Context bounds: the thread holds the last ``THREAD_LIMIT`` earlier requests
-of the conversation (with their replies), memory the top ``MEMORY_K`` hits,
+Context bounds: the thread holds up to ``THREAD_LIMIT`` ancestors of the
+claimed request (the ``parent_id`` chain, with their replies), memory the
+top ``MEMORY_K`` hits,
 contracts the last ``CONTRACTS_LIMIT`` binding (agreed) contracts of the
 target service, decisions the last ``DECISIONS_LIMIT`` decisions scoped to it
 or recorded by it.
@@ -44,7 +45,6 @@ THREAD_LIMIT = 10
 MEMORY_K = 5
 CONTRACTS_LIMIT = 10
 DECISIONS_LIMIT = 10
-_THREAD_SCAN = 50  # newest requests of the conversation looked at
 
 
 def profile_of(req: Request) -> Profile:
@@ -55,14 +55,21 @@ def profile_of(req: Request) -> Profile:
 
 
 def _thread(uow: UnitOfWork, req: Request) -> list[ThreadItemOut]:
-    found = uow.queries.requests(
-        conversation_id=req.conversation_id, limit=_THREAD_SCAN
-    )
-    earlier = [
-        r for r in reversed(found) if r.id != req.id and r.created_at <= req.created_at
-    ][-THREAD_LIMIT:]
+    """The claimed request's ancestor chain (``parent_id`` upward, at most
+    THREAD_LIMIT bounded lookups) with each ancestor's reply, oldest first.
+
+    Only ancestors: a sibling exchange between other services of the same
+    conversation never reaches this node's agent (no cross-node leak)."""
+    chain: list[Request] = []
+    parent_id = req.parent_id
+    while parent_id is not None and len(chain) < THREAD_LIMIT:
+        parent = uow.requests.get(parent_id)
+        if parent is None:
+            break
+        chain.append(parent)
+        parent_id = parent.parent_id
     items: list[ThreadItemOut] = []
-    for r in earlier:
+    for r in reversed(chain):
         reply = uow.requests.get_reply(r.id)
         items.append(
             ThreadItemOut(

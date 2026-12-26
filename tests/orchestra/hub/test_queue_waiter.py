@@ -169,3 +169,43 @@ def test_waiter_reconnects(
     assert time.monotonic() - start < 3.0  # polling every 2 s at worst
 
     _wait_for(lambda: waiter.connected and waiter.connects >= 2, "the reconnect")
+
+
+@integration
+def test_claim_polls_when_the_waiter_never_connects(
+    pg_committing_engine: Engine, tmp_path: Path
+) -> None:
+    """No LISTEN at all: the claim loop's POLL_SECONDS fallback finds the work."""
+    hub = make_node_hub(pg_committing_engine, tmp_path, FixedClock(T0))
+    waiter = QueueWaiter("postgresql://u:p@127.0.0.1:1/none")
+    with node_client(hub, waiter) as client:
+        time.sleep(0.2)
+        assert not waiter.connected and waiter.connects == 0
+        out: list[Any] = []
+
+        def claim() -> None:
+            out.append(
+                client.post(
+                    f"{NODE_PREFIX}/claim", headers=N1, json={"wait_seconds": 8}
+                )
+            )
+
+        thread = threading.Thread(target=claim)
+        thread.start()
+        time.sleep(0.2)
+        start = time.monotonic()
+        with hub.unit_of_work() as uow:
+            req = uow.orchestration.submit(
+                from_service="svc-a",
+                to_service="svc-b",
+                kind=RequestKind.ASK,
+                body="yoklama",
+                idempotency_key="poll",
+            )
+        thread.join(timeout=8)
+        elapsed = time.monotonic() - start
+        assert not thread.is_alive()
+        assert out[0].status_code == 200
+        assert out[0].json()["request"]["id"] == req.id
+        assert elapsed < 2.5
+        assert waiter.connects == 0  # it really was polling

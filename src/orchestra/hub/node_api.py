@@ -8,7 +8,8 @@ the authenticated node's scope:
   also shows requests *sent* by the node's services;
 - speaking as a service of another node (``submit`` from, ``decisions``,
   ``contracts`` proposer, ``endorse``, ``docs``, ``external``, heartbeat
-  sessions) is 403 ``foreign_service``.
+  sessions, or a decision ``scope`` naming another node's service) is 403
+  ``foreign_service``.
 
 Scope checks run inside the call's unit of work, so a refused call changes
 no row and no trace. Each call is one unit of work: mutations on the write
@@ -141,6 +142,17 @@ def visible_request(uow: UnitOfWork, node: NodeName, req_id: RequestId) -> Reque
 # -- agent sessions ----------------------------------------------------------------
 
 
+def _pending(uow: UnitOfWork, stored: AgentSession | None) -> AgentSession | None:
+    """`stored` if it holds a resume ref whose request still waits to be
+    claimed again (AWAITING_APPROVAL or QUEUED), else None."""
+    if stored is None or stored.request_id is None:
+        return None
+    waiting = uow.requests.get(stored.request_id)
+    if waiting is None or waiting.status not in _RESUMABLE:
+        return None
+    return stored
+
+
 def record_session(
     uow: UnitOfWork,
     *,
@@ -150,8 +162,30 @@ def record_session(
     request_id: RequestId | None,
     now: datetime,
 ) -> None:
-    """Store the run's session on the service's row (see module docstring)."""
+    """Store the run's session on the service's row (see module docstring).
+
+    The row holds one session per service. If it already holds a pending
+    resume ref of a *different* request (that request still waits to be
+    claimed again), that ref is kept: overwriting it would make request A
+    lose its resume. The new ref is then only traced
+    (``agent_session.not_stored``) and request B, if it is an action
+    approval, restarts with a fresh session when claimed again.
+    """
     stored = uow.sessions.get(service)
+    pending = _pending(uow, stored)
+    if pending is not None and pending.request_id != request_id:
+        uow.trace.append(
+            "agent_session.not_stored",
+            (service,) if request_id is None else (service, request_id),
+            {
+                "service": service,
+                "request_id": request_id,
+                "session_ref": session_ref,
+                "kept_request_id": pending.request_id,
+            },
+            now,
+        )
+        return
     same = stored is not None and stored.session_ref == session_ref
     uow.sessions.upsert(
         AgentSession(
@@ -174,11 +208,7 @@ def _beat_session(
     request an action-approval named still waits, its session stays the one
     to resume."""
     stored = uow.sessions.get(s.service)
-    pending = None
-    if stored is not None and stored.request_id is not None:
-        waiting = uow.requests.get(stored.request_id)
-        if waiting is not None and waiting.status in _RESUMABLE:
-            pending = stored
+    pending = _pending(uow, stored)
     ref = s.session_ref if pending is None else pending.session_ref
     same = stored is not None and stored.session_ref == ref
     uow.sessions.upsert(
@@ -387,6 +417,12 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
     ) -> DecisionOut:
         with hub.unit_of_work() as uow:
             own_service(uow, node, body.service)
+            # A scope naming another node's service would land in that
+            # service's claim context (decisions_for): refuse it. Scopes that
+            # are not service names stay free text.
+            scoped = uow.registry.get(body.scope)
+            if scoped is not None and scoped.node != node:
+                raise ApiError(403, FOREIGN_SERVICE)
             decision = uow.orchestration.record_decision(
                 scope=body.scope, text=body.text, source=f"service:{body.service}"
             )

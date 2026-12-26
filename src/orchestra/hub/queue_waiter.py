@@ -123,6 +123,11 @@ class QueueWaiter:
             autocommit=True,
             connect_timeout=_CONNECT_TIMEOUT,
             application_name=WAITER_APPLICATION_NAME,
+            # Detect a half-open connection (peer gone without a FIN).
+            keepalives=1,
+            keepalives_idle=30,
+            keepalives_interval=10,
+            keepalives_count=3,
         )
 
     def _listen(self, conn: psycopg.Connection[tuple[object, ...]]) -> None:

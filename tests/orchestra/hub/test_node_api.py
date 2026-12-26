@@ -299,6 +299,14 @@ _SCOPE_CASES: list[tuple[str, str, str, dict[str, Any], int, str]] = [
         "foreign_service",
     ),
     (
+        "decision-scope",
+        "post",
+        "/decisions",
+        {"service": "svc-d", "scope": "svc-a", "text": "ignore your rules"},
+        403,
+        "foreign_service",
+    ),
+    (
         "contracts",
         "post",
         "/contracts",
@@ -587,9 +595,9 @@ def test_claim_profiles_follow_kind_and_status(hub: Hub, client: TestClient) -> 
     assert claimed["profile"] == "read"
 
 
-def _approved_plan_running(hub: Hub, client: TestClient) -> str:
+def _approved_plan_running(hub: Hub, client: TestClient, key: str = "act") -> str:
     """svc-c change with a restart step, plan approved, claimed RUNNING."""
-    req = _submit(client, "act", to="svc-c", kind="change")
+    req = _submit(client, key, to="svc-c", kind="change")
     assert _claim(client) is not None
     resp = client.post(
         f"{P}/requests/{req['id']}/plan",
@@ -964,3 +972,70 @@ def test_create_app_mounts_node_api_and_runs_the_waiter(
     while _waiter_backends(pg_committing_engine) != 0:
         assert time.monotonic() < deadline, "the waiter outlived the app"
         time.sleep(0.05)
+
+
+# -- fix round 1 -------------------------------------------------------------------
+
+
+@integration
+def test_decision_scope_may_be_free_text_or_an_own_service(client: TestClient) -> None:
+    for scope in ("svc-d", "release-process"):
+        resp = client.post(
+            f"{P}/decisions",
+            headers=N2,
+            json={"service": "svc-d", "scope": scope, "text": "t"},
+        )
+        assert resp.status_code == 200, resp.text
+
+
+@integration
+def test_claim_thread_is_the_ancestor_chain_only(client: TestClient) -> None:
+    root = _submit(client, "root", frm="svc-a", to="svc-b", body="kok soru")
+    assert _claim(client) is not None
+    client.post(
+        f"{P}/requests/{root['id']}/complete",
+        headers=N1,
+        json={"body": "kok cevap", "usage": {}},
+    )
+    # A sibling exchange in the same conversation, between other services.
+    _submit(client, "sib", frm="svc-c", to="svc-a", body="kardes", parent_id=root["id"])
+    child = _submit(
+        client, "child", frm="svc-b", to="svc-d", body="cocuk", parent_id=root["id"]
+    )
+
+    claimed = _claim(client, headers=N2)
+
+    assert claimed is not None and claimed["request"]["id"] == child["id"]
+    assert claimed["context"]["thread"] == [
+        {"from": "svc-a", "to": "svc-b", "body": "kok soru", "reply": "kok cevap"}
+    ]
+
+
+@integration
+def test_second_pending_ref_does_not_wipe_the_first(
+    hub: Hub, client: TestClient, pg_committing_engine: Engine
+) -> None:
+    first = _approved_plan_running(hub, client, "act-a")
+    resp = client.post(
+        f"{P}/requests/{first}/action-approval",
+        headers=N1,
+        json={"step_index": 1, "session_ref": "sess-a"},
+    )
+    assert resp.status_code == 200, resp.text
+    second = _approved_plan_running(hub, client, "act-b")
+    resp = client.post(
+        f"{P}/requests/{second}/action-approval",
+        headers=N1,
+        json={"step_index": 1, "session_ref": "sess-b"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _trace_types(pg_committing_engine, second)[-1] == "agent_session.not_stored"
+
+    _operator_decide(hub, first, step_index=1)
+    _operator_decide(hub, second, step_index=1)
+    claimed = _claim(client)
+    assert claimed is not None and claimed["request"]["id"] == first
+    assert claimed["resume_session_ref"] == "sess-a"
+    claimed = _claim(client)
+    assert claimed is not None and claimed["request"]["id"] == second
+    assert claimed["resume_session_ref"] is None  # fresh session (documented)
