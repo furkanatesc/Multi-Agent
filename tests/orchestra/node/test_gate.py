@@ -281,8 +281,6 @@ def test_classify_edit_of_cwd_itself_is_bad_input(svc: Path) -> None:
         ("git log < in", Command("git log < in", StepCategory.COMMAND)),
         ("git log $(rm x)", Command("git log $(rm x)", StepCategory.COMMAND)),
         ("git log `rm x`", Command("git log `rm x`", StepCategory.COMMAND)),
-        ("git log\nrm x", Command("git log rm x", StepCategory.COMMAND)),
-        ("git log\r\nrm x", Command("git log rm x", StepCategory.COMMAND)),
         (
             "git log (Remove-Item x)",
             Command("git log (Remove-Item x)", StepCategory.COMMAND),
@@ -307,9 +305,9 @@ def test_classify_commands(svc: Path, command: str, expected: Command) -> None:
     ("tool", "tool_input", "expected"),
     [
         (
-            "mcp__orchestrator__submit",
+            "mcp__orchestrator__ask",
             {"to": "x"},
-            Orchestrator("mcp__orchestrator__submit"),
+            Orchestrator("mcp__orchestrator__ask"),
         ),
         ("TodoWrite", {"todos": []}, Local("TodoWrite")),
         ("WebFetch", {"url": "https://x"}, Denied("network_or_subagent")),
@@ -339,7 +337,6 @@ def test_classify_tools(
         ("Bash", {}),
         ("Bash", {"command": 5}),
         ("Bash", {"command": "   "}),
-        ("Bash", {"command": "git status\x00"}),
         ("PowerShell", {"command": None}),
         ("Read", {}),
         ("Read", {"file_path": ""}),
@@ -532,13 +529,13 @@ def test_gate_pending_action_approval(svc: Path) -> None:
     hub.answer = Authorization(True, "", None)
     later = gate.check("Read", {"file_path": "src/app.py"})
     assert later == GateVerdict(False, "pending_approval", "none", None)
-    assert gate.check("mcp__orchestrator__submit", {}).allow is False
+    assert gate.check("mcp__orchestrator__ask", {}).allow is False
     assert len(hub.calls) == 1
     assert gate.pending() == expected
     assert gate.denials == [
         ("Bash", "per_action_approval_required"),
         ("Read", "pending_approval"),
-        ("mcp__orchestrator__submit", "pending_approval"),
+        ("mcp__orchestrator__ask", "pending_approval"),
     ]
 
 
@@ -635,3 +632,221 @@ def test_make_gate_matches_the_factory_port(tmp_path: Path) -> None:
         "profile_read_only"
     )
     assert transport.last("authorize")["request_id"] == "req-1"
+
+
+# -- fix round 1 ---------------------------------------------------------------------
+
+UNSAFE_CHARS = [
+    "\n",
+    "\r",
+    "\v",
+    "\f",
+    "\x00",
+    "\x1b",
+    "\x7f",
+    "\x85",  # C1 NEL
+    "\x9b",  # C1 CSI
+    "\u2028",
+    "\u2029",
+    "\u200b",  # zero-width space (Cf)
+    "\u200d",  # zero-width joiner (Cf)
+    "\u2066",  # bidi isolate (Cf)
+    "\ufeff",  # BOM (Cf)
+    "\u00a0",  # NBSP
+    "\u2003",  # em space
+    "\u3000",  # ideographic space
+]
+
+
+@pytest.mark.parametrize("char", UNSAFE_CHARS)
+@pytest.mark.parametrize("policy", [Policy.APPROVED, Policy.AUTOMATIC])
+def test_unsafe_command_chars_denied_without_hub(
+    svc: Path, char: str, policy: Policy
+) -> None:
+    """C1: a line break folded into a space would authorise another command:
+    plan step ``make deploy --dry-run`` vs a shell running ``make deploy``, or
+    the automatic glob ``systemctl restart api*`` vs a second restart."""
+    hub = HubStub(answer=Authorization(True, "", 0))
+    gate = Gate(cast(NodeTransport, hub), "req-1", "change", svc, COMMANDS, policy)
+    for tool in ("Bash", "PowerShell"):
+        for command in (
+            f"make deploy{char}--dry-run",
+            f"systemctl restart api{char}systemctl restart db",
+            f"git status{char}",
+            char,
+        ):
+            assert classify(tool, {"command": command}, svc, COMMANDS) == Denied(
+                "unsafe_command_chars"
+            ), repr(command)
+            verdict = gate.check(tool, {"command": command})
+            assert verdict == GateVerdict(False, "unsafe_command_chars", "none", None)
+    assert hub.calls == []
+    assert gate.pending() is None
+
+
+def test_tab_and_printable_unicode_still_reach_the_hub(svc: Path) -> None:
+    hub = HubStub(answer=Authorization(True, "", None))
+    gate = _gate(hub, svc)
+    assert gate.check("Bash", {"command": "git\tstatus"}).allow  # read-listed
+    assert gate.check("Bash", {"command": "echo çağrı"}).allow
+    assert hub.calls == [("req-1", StepCategory.COMMAND, "echo çağrı")]
+
+
+def test_non_ascii_command_is_never_read_listed(svc: Path) -> None:
+    # "git log*" would match; a lookalike/non-ASCII command goes to the hub
+    for command in ("git log ü", "git log \u0430", "git log\u00b7x"):
+        got = classify("Bash", {"command": command}, svc, COMMANDS)
+        assert got == Command(command, StepCategory.COMMAND), command
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Read", {"file_path": "/\\127.0.0.1\\share\\x"}),
+        ("Read", {"file_path": "\\/127.0.0.1/share/x"}),
+        ("Read", {"file_path": "\\\\127.0.0.1\\share\\x"}),
+        ("Read", {"file_path": "//127.0.0.1/share/x"}),
+        ("Write", {"file_path": "/\\host\\share\\x", "content": ""}),
+        ("Glob", {"pattern": "/\\host\\share\\*"}),
+        ("Glob", {"pattern": "*", "path": "\\/host/share"}),
+        ("Grep", {"pattern": "x", "path": "/\\host\\share"}),
+        ("Grep", {"pattern": "x", "glob": "\\/host/share/*"}),
+        ("LS", {"path": "//host/share"}),
+    ],
+)
+def test_unc_paths_denied_before_any_filesystem_call(
+    svc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    tool_input: dict[str, object],
+) -> None:
+    """I1: resolving a UNC path can open an SMB/NTLM connection."""
+    real_resolve = Path.resolve
+    real_realpath = os.path.realpath
+    touched: list[str] = []
+
+    def guarded_resolve(self: Path, strict: bool = False) -> Path:
+        if "host" in str(self) or "127.0.0.1" in str(self):
+            touched.append(str(self))
+            raise AssertionError("resolve called on a UNC path")
+        return real_resolve(self, strict=strict)
+
+    def guarded_realpath(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if "host" in str(path) or "127.0.0.1" in str(path):
+            touched.append(str(path))
+            raise AssertionError("realpath called on a UNC path")
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", guarded_resolve)
+    monkeypatch.setattr(os.path, "realpath", guarded_realpath)
+
+    assert classify(tool, tool_input, svc, COMMANDS) == Denied("outside_cwd")
+    assert touched == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Glob", {"pattern": "{..,src}/*"}),
+        ("Glob", {"pattern": "{/etc,src}/*"}),
+        ("Glob", {"pattern": "{C:/Windows,src}/*"}),
+        ("Glob", {"pattern": "*.{py,txt}"}),
+        ("Glob", {"pattern": "src}"}),
+        ("Grep", {"pattern": "x", "glob": "{..,a}/**"}),
+        ("Grep", {"pattern": "x", "glob": "*.{ts,tsx}"}),
+    ],
+)
+def test_glob_braces_denied(
+    svc: Path, tool: str, tool_input: dict[str, object]
+) -> None:
+    assert classify(tool, tool_input, svc, COMMANDS) == Denied("glob_braces")
+
+
+def test_grep_pattern_may_hold_braces(svc: Path) -> None:
+    got = classify("Grep", {"pattern": r"\d{3}"}, svc, COMMANDS)
+    assert isinstance(got, Read)
+
+
+@pytest.mark.parametrize("pattern", ["[.][.]/*", ".?/*", "src/.*/x", "?*/x", "[.]./x"])
+def test_glob_parts_that_match_dotdot_are_denied(svc: Path, pattern: str) -> None:
+    assert classify("Glob", {"pattern": pattern}, svc, COMMANDS) == Denied(
+        "outside_cwd"
+    )
+
+
+@pytest.mark.parametrize("pattern", ["*/x", "**/*.py", "src/*.py", ".env*", "*.?s"])
+def test_glob_parts_that_cannot_match_dotdot_are_allowed(
+    svc: Path, pattern: str
+) -> None:
+    assert isinstance(classify("Glob", {"pattern": pattern}, svc, COMMANDS), Read)
+
+
+def test_orchestrator_tools_are_an_exact_list(svc: Path) -> None:
+    from src.orchestra.node.ports import ORCHESTRATOR_TOOL_NAMES, ORCHESTRATOR_TOOLS
+
+    assert set(ORCHESTRATOR_TOOL_NAMES) == {
+        "list_services",
+        "ask",
+        "request_change",
+        "notify",
+        "handoff",
+        "search_memory",
+        "record_decision",
+        "propose_contract",
+        "submit_plan",
+    }
+    for tool in sorted(ORCHESTRATOR_TOOLS):
+        assert classify(tool, {}, svc, COMMANDS) == Orchestrator(tool)
+    for tool in (
+        "mcp__orchestrator__submit",
+        "mcp__orchestrator__../",
+        "mcp__orchestrator__x__evil",
+        "mcp__orchestrator__ask ",
+        "mcp__orchestrator__ASK",
+        "mcp__orchestrator__post_doc",
+    ):
+        assert classify(tool, {}, svc, COMMANDS) == Denied("unknown_tool"), tool
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input"),
+    [
+        ("Read", {"file_path": "NUL"}),
+        ("Read", {"file_path": "CON"}),
+        ("Read", {"file_path": "src/con"}),
+        ("Read", {"file_path": "src/Aux.txt"}),
+        ("Read", {"file_path": "prn.tar.gz"}),
+        ("Read", {"file_path": "COM1"}),
+        ("Read", {"file_path": "lpt9.log"}),
+        ("Read", {"file_path": "COM\u00b9"}),
+        ("Read", {"file_path": "CONIN$"}),
+        ("Read", {"file_path": "nul:stream"}),
+        ("Read", {"file_path": "CON .txt"}),
+        ("Write", {"file_path": "src/nul", "content": ""}),
+        ("Glob", {"pattern": "*", "path": "src/AUX"}),
+        ("Grep", {"pattern": "x", "path": "CON"}),
+        ("Glob", {"pattern": "sub/lpt1/*"}),
+        ("LS", {"path": "prn"}),
+    ],
+)
+def test_device_names_denied(
+    svc: Path, tool: str, tool_input: dict[str, object]
+) -> None:
+    assert classify(tool, tool_input, svc, COMMANDS) == Denied("device_name")
+
+
+@pytest.mark.parametrize(
+    "path", ["console.log", "src/com10.py", "auxiliary/x", "nullable.py"]
+)
+def test_device_lookalikes_are_allowed(svc: Path, path: str) -> None:
+    assert isinstance(classify("Read", {"file_path": path}, svc, COMMANDS), Read)
+
+
+def test_denials_is_a_snapshot(svc: Path) -> None:
+    gate = _gate(HubStub(), svc)
+    gate.check("Mystery", {})
+    snapshot = gate.denials
+    snapshot.append(("forged", "x"))
+    snapshot.clear()
+    assert gate.denials == [("Mystery", "unknown_tool")]
+    assert gate.denials is not gate.denials

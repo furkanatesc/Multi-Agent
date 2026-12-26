@@ -191,6 +191,26 @@ class NodeTransport(Protocol):
 
 Pending = Literal["none", "action_approval", "escalate"]
 
+ORCHESTRATOR_PREFIX = "mcp__orchestrator__"
+ORCHESTRATOR_TOOL_NAMES: tuple[str, ...] = (
+    "list_services",
+    "ask",
+    "request_change",
+    "notify",
+    "handoff",
+    "search_memory",
+    "record_decision",
+    "propose_contract",
+    "submit_plan",
+)
+"""The node's ``orchestrator`` MCP server tools (spec §6.1 plus
+``submit_plan``); Task 7 serves exactly these."""
+ORCHESTRATOR_TOOLS: frozenset[str] = frozenset(
+    ORCHESTRATOR_PREFIX + name for name in ORCHESTRATOR_TOOL_NAMES
+)
+"""Agent-visible tool names; the gate allows exactly these, nothing else
+under the prefix."""
+
 
 @dataclass(frozen=True)
 class GateVerdict:
@@ -204,7 +224,10 @@ class GatePort(Protocol):
     """Decides every tool call of one run (implemented in Task 5). See the
     module docstring for ``pending()`` and ``denials``."""
 
-    denials: list[tuple[str, str]]
+    @property
+    def denials(self) -> Sequence[tuple[str, str]]:
+        """A snapshot of ``(tool, reason)`` per denied call, in order."""
+        ...
 
     def check(self, tool: str, tool_input: Mapping[str, object]) -> GateVerdict: ...
 

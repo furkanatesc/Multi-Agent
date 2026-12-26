@@ -4,8 +4,8 @@ This is the node's security boundary, and it fails closed. :func:`classify`
 turns a tool call into an :class:`Action`; :class:`Gate` decides it:
 
 - ``Read`` (Read/Glob/Grep/LS inside cwd), ``Local`` (``TodoWrite``) and
-  ``Orchestrator`` (``mcp__orchestrator__*``, scope-checked by the hub
-  itself) are allowed locally;
+  ``Orchestrator`` (exactly the names in ``ports.ORCHESTRATOR_TOOLS``;
+  scope-checked by the hub itself) are allowed locally;
 - a read-listed ``Command`` is allowed locally (P0 M2) and counted in
   ``local_allows``;
 - every ``Edit`` and every other ``Command`` (COMMAND, RESTART, DEPLOY,
@@ -14,9 +14,17 @@ turns a tool call into an :class:`Action`; :class:`Gate` decides it:
   allowed (``profile_read_only``, defence in depth): only ``change`` can
   ever edit or run a non-read-listed command, and only on the hub's allow;
 - ``Denied`` actions never reach the hub: ``outside_cwd``,
-  ``protected_path``, ``bad_input``, ``unknown_tool``,
-  ``network_or_subagent`` (WebFetch, WebSearch, Task, Agent in every
-  profile).
+  ``protected_path``, ``device_name``, ``glob_braces``, ``bad_input``,
+  ``unsafe_command_chars``, ``unknown_tool``, ``network_or_subagent``
+  (WebFetch, WebSearch, Task, Agent in every profile).
+
+Commands: a Bash/PowerShell command whose raw text holds anything but
+printable characters, space and tab (line breaks, any C0/C1 control, U+0085,
+U+2028/2029, format characters such as zero-width ones, NBSP and every other
+non-ASCII space) is denied ``unsafe_command_chars`` before classification.
+Otherwise normalisation could fold a line break into a space and the hub
+would authorise a different command from the one the shell runs. Only a
+printable-ASCII command without shell metacharacters can be read-listed.
 
 A hub denial ``per_action_approval_required`` in the ``change`` profile is
 pending: ``action_approval`` with a step index, ``escalate`` without one
@@ -30,13 +38,22 @@ Path containment: every path-bearing input (``file_path``, ``path``,
 like a path) must resolve, with ``Path.resolve(strict=False)`` so symlinks
 are followed, inside cwd. The comparison uses path parts (``os.path.normcase``
 per part: case-insensitive on Windows), never a string prefix. UNC and
-device paths (``\\\\server``, ``\\\\?\\``, ``\\\\.\\``), other drives and
-``~`` are denied before resolving; Glob/Grep globs may not hold a ``..``
-part (``**/..`` can climb out where a lexical resolve would not). Grep's
-``pattern`` is a regular expression over file contents, not a path, and is
-not checked. Edits of the agent-control files ``.git``, ``.claude`` and
-``.mcp.json`` (hooks, settings, MCP servers: code execution outside the
-gate) are denied ``protected_path``.
+device paths (any two leading separators, ``\\\\server``, ``/\\server``,
+``\\\\?\\``, ``\\\\.\\``, or a UNC drive), other drives and ``~`` are denied
+before any filesystem call, so no path ever makes an SMB/NTLM connection.
+Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, CONIN$, CONOUT$,
+with any extension) in any part are denied ``device_name``. Glob/Grep globs
+may hold no ``..`` part and no part that can match ``..`` (``[.][.]``,
+``.*``, ...): ``**/..`` can climb out where a lexical resolve would not.
+They may also hold no ``{``/``}`` (``glob_braces``), because brace
+alternatives (``{..,src}``) are not checked. Grep's ``pattern`` is a
+regular expression over file contents, not a path, and is not checked.
+
+Edits of the agent-control files ``.git``, ``.claude`` and ``.mcp.json``
+(hooks, settings, MCP servers) are denied ``protected_path``. This covers
+the Edit-class tools only and is defence in depth. A change-profile command
+the hub allows can still write ``.git`` or ``.claude`` through the shell;
+the hub's command authorisation is the boundary for those writes.
 
 Logging carries the tool name, verdict, reason and counts, never tool input.
 """
@@ -46,9 +63,11 @@ from __future__ import annotations
 import os
 import re
 import threading
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PureWindowsPath
 
 from src.core.logging import logger
 from src.orchestra.core.commands import (
@@ -58,7 +77,7 @@ from src.orchestra.core.commands import (
 )
 from src.orchestra.core.types import Policy, StepCategory
 from src.orchestra.node.models import Claim, Profile, ServiceCommands
-from src.orchestra.node.ports import GateVerdict, NodeTransport
+from src.orchestra.node.ports import ORCHESTRATOR_TOOLS, GateVerdict, NodeTransport
 
 OUTSIDE_CWD = "outside_cwd"
 PROTECTED_PATH = "protected_path"
@@ -70,8 +89,10 @@ PENDING_APPROVAL = "pending_approval"
 PER_ACTION = "per_action_approval_required"  # core DenyReason value
 GATE_ERROR = "gate_error"
 HUB_DENIED = "hub_denied"  # a hub denial that carried no reason
+UNSAFE_COMMAND_CHARS = "unsafe_command_chars"
+GLOB_BRACES = "glob_braces"
+DEVICE_NAME = "device_name"
 
-ORCHESTRATOR_PREFIX = "mcp__orchestrator__"
 NETWORK_OR_SUBAGENT_TOOLS = frozenset({"WebFetch", "WebSearch", "Task", "Agent"})
 LOCAL_TOOLS = frozenset({"TodoWrite"})
 _EDIT_PATH_KEY = {
@@ -85,6 +106,12 @@ _PROTECTED_PARTS = frozenset({".git", ".claude", ".mcp.json"})
 _CHANGE_PROFILE: Profile = "change"
 
 _DRIVE = re.compile(r"^[A-Za-z]:")
+_SEPARATORS = "\\/"
+_PART_SPLIT = re.compile(r"[\\/]")
+_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{base}{n}" for base in ("COM", "LPT") for n in "123456789\u00b9\u00b2\u00b3"}
+)
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,128}$")
 _INVALID_NAME = "<invalid>"
 
@@ -137,6 +164,12 @@ class _Outside(Exception):  # noqa: N818
     pass
 
 
+class _Refused(Exception):  # noqa: N818
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 # -- classification ------------------------------------------------------------------
 
 
@@ -158,7 +191,7 @@ def classify(
         or tool in _EDIT_PATH_KEY
         or tool in ("Read", "Glob", "Grep", "LS")
         or tool in LOCAL_TOOLS
-        or _is_orchestrator(tool)
+        or tool in ORCHESTRATOR_TOOLS
     )
     if not known:
         return Denied(UNKNOWN_TOOL)
@@ -166,13 +199,16 @@ def classify(
         isinstance(k, str) for k in tool_input
     ):
         return Denied(BAD_INPUT)
-    if _is_orchestrator(tool):
+    if tool in ORCHESTRATOR_TOOLS:
         return Orchestrator(tool)
     if tool in LOCAL_TOOLS:
         return Local(tool)
     root = cwd.resolve(strict=False)
     try:
         if tool in _COMMAND_TOOLS:
+            raw = tool_input.get("command")
+            if isinstance(raw, str) and not _safe_command_text(raw):
+                return Denied(UNSAFE_COMMAND_CHARS)
             return _command(_required_str(tool_input, "command"), commands)
         if tool in _EDIT_PATH_KEY:
             return _edit(_required_str(tool_input, _EDIT_PATH_KEY[tool]), root)
@@ -181,10 +217,18 @@ def classify(
         return Denied(BAD_INPUT)
     except _Outside:
         return Denied(OUTSIDE_CWD)
+    except _Refused as refused:
+        return Denied(refused.reason)
 
 
-def _is_orchestrator(tool: str) -> bool:
-    return tool.startswith(ORCHESTRATOR_PREFIX) and len(tool) > len(ORCHESTRATOR_PREFIX)
+def _safe_command_text(raw: str) -> bool:
+    """Only printable characters, space and tab. ``str.isprintable`` is False
+    for every Cc/Cf/Zl/Zp/Zs character except the ASCII space; the category
+    check is belt and braces for format characters."""
+    return all(
+        ch == "\t" or (ch.isprintable() and unicodedata.category(ch) != "Cf")
+        for ch in raw
+    )
 
 
 def _required_str(tool_input: Mapping[str, object], key: str) -> str:
@@ -205,7 +249,11 @@ def _command(raw: str, commands: ServiceCommands) -> Command:
     for category, globs in commands.actions.items():
         if matches_any(globs, text):
             return Command(text, StepCategory(category))
-    if not has_shell_metachar(raw) and matches_any(commands.read, text):
+    if (
+        raw.isascii()
+        and not has_shell_metachar(raw)
+        and matches_any(commands.read, text)
+    ):
         return Command(text, StepCategory.COMMAND, read_listed=True)
     return Command(text, StepCategory.COMMAND)
 
@@ -236,9 +284,14 @@ def _read(tool: str, tool_input: Mapping[str, object], root: Path) -> Action:
 
 
 def _check_glob(pattern: str, root: Path) -> None:
-    """A glob that looks like a path must stay inside cwd; ``..`` never."""
-    if ".." in re.split(r"[\\/]", pattern):
-        raise _Outside
+    """A glob that looks like a path must stay inside cwd; no part may match
+    ``..`` and no brace alternatives (they are not checked)."""
+    if "{" in pattern or "}" in pattern:
+        raise _Refused(GLOB_BRACES)
+    _precheck(pattern)
+    for part in _PART_SPLIT.split(pattern):
+        if part == ".." or (part.strip("*") and fnmatchcase("..", part)):
+            raise _Outside
     looks_like_path = (
         "/" in pattern
         or "\\" in pattern
@@ -250,10 +303,24 @@ def _check_glob(pattern: str, root: Path) -> None:
         _contained(pattern, root)
 
 
+def _precheck(raw: str) -> None:
+    """String-only checks that must run before any filesystem call."""
+    if len(raw) >= 2 and raw[0] in _SEPARATORS and raw[1] in _SEPARATORS:
+        raise _Outside  # UNC (any separator mix), \\?\ and \\.\ device paths
+    drive = PureWindowsPath(raw).drive
+    if len(drive) >= 2 and drive[0] in _SEPARATORS and drive[1] in _SEPARATORS:
+        raise _Outside
+    if raw.startswith("~"):
+        raise _Outside  # home expansion
+    for part in _PART_SPLIT.split(raw):
+        stem = part.split(":", 1)[0].split(".", 1)[0].rstrip(" ").upper()
+        if stem in _DEVICE_NAMES:
+            raise _Refused(DEVICE_NAME)
+
+
 def _contained(raw: str, root: Path) -> Path:
     """`raw` resolved (symlinks followed); raises _Outside unless inside root."""
-    if raw.startswith(("\\\\", "//", "~")):
-        raise _Outside  # UNC, \\?\ and \\.\ device paths, home expansion
+    _precheck(raw)
     drive = _DRIVE.match(raw)
     if drive is not None and os.path.normcase(drive.group(0)) != os.path.normcase(
         root.drive
@@ -308,8 +375,14 @@ class Gate:
         self.policy = policy  # informational; the hub decides by its own copy
         self._lock = threading.Lock()
         self._pending: GateVerdict | None = None
-        self.denials: list[tuple[str, str]] = []
+        self._denials: list[tuple[str, str]] = []
         self.local_allows = 0
+
+    @property
+    def denials(self) -> list[tuple[str, str]]:
+        """A snapshot copy of ``(tool, reason)`` per denied call, in order."""
+        with self._lock:
+            return list(self._denials)
 
     def pending(self) -> GateVerdict | None:
         with self._lock:
@@ -327,10 +400,10 @@ class Gate:
                 verdict = _deny(f"{GATE_ERROR}:{type(exc).__name__}")
             shown = name or _INVALID_NAME
             if not verdict.allow:
-                self.denials.append((shown, verdict.reason))
+                self._denials.append((shown, verdict.reason))
             if verdict.pending != "none":
                 self._pending = verdict
-            denials = len(self.denials)
+            denials = len(self._denials)
         if not verdict.allow:
             logger.info(
                 "orchestra.gate_denied",
