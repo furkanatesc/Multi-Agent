@@ -421,8 +421,8 @@ class OrchestrationService:
             transition(req, _S.PLANNING, now), policy_snapshot=Policy.APPROVED
         )
         node = self._node_of(moved)
+        ack_claim(self._queue, req.id, now, "escalate_without_claim")  # before writes
         self._requests.update(moved)
-        release_claim(self._queue, req.id, now)
         self._queue.enqueue(moved.id, node)
         self._emit("request.escalated", moved, {"node": node})
         return moved

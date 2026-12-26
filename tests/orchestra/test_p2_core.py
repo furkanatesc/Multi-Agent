@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -18,6 +19,7 @@ from src.orchestra.adapters.memory import (
 )
 from src.orchestra.adapters.redaction import RuleRedactor
 from src.orchestra.core import (
+    QUEUE_LEASE,
     BillingMode,
     ConcurrentUpdate,
     Contract,
@@ -30,6 +32,7 @@ from src.orchestra.core import (
     Node,
     OrchestraError,
     PlanStep,
+    Reply,
     Request,
     RequestCap,
     RequestKind,
@@ -41,10 +44,11 @@ from src.orchestra.core import (
 )
 from src.orchestra.core.types import Policy
 from src.orchestra.core.usage import Budget
-from tests.orchestra import T0
+from tests.orchestra import T0, make_request
 from tests.orchestra.test_service import Env, _env, _running_change, _submit
 
 _S = RequestStatus
+EDIT = PlanStep(StepCategory.EDIT, "src/a.py")
 RESTART = PlanStep(StepCategory.RESTART, "svc")
 
 
@@ -55,11 +59,11 @@ def _types(env: Env) -> list[str]:
 def _running_with_restart(env: Env) -> Request:
     req = _submit(env, RequestKind.CHANGE)
     assert env.svc.claim("n2") is not None
-    env.svc.attach_plan(req.id, (RESTART,), "r")
+    env.svc.attach_plan(req.id, (EDIT, RESTART), "r")
     env.svc.decide(req.id, Verdict.APPROVE, operator="op")
     assert env.svc.claim("n2") is not None
-    env.svc.request_action_approval(req.id, 0)
-    env.svc.decide(req.id, Verdict.APPROVE, operator="op", step_index=0)
+    env.svc.request_action_approval(req.id, 1)
+    env.svc.decide(req.id, Verdict.APPROVE, operator="op", step_index=1)
     running = env.svc.claim("n2")
     assert running is not None and running.status is _S.RUNNING
     return running
@@ -73,9 +77,9 @@ def test_per_action_approval_is_one_shot() -> None:
     second = env.svc.authorize_action(req.id, StepCategory.RESTART, "svc")
     assert not second.allowed
     assert second.reason == "per_action_approval_required"
-    assert second.step_index == 0
+    assert second.step_index == 1
     consumed = [e for e in env.trace.list(req.id) if e.type == "action.consumed"]
-    assert len(consumed) == 1 and consumed[0].payload["step_index"] == 0
+    assert len(consumed) == 1 and consumed[0].payload["step_index"] == 1
     stored = env.requests.get(req.id)
     assert stored is not None and stored.approved_actions == frozenset()
 
@@ -98,7 +102,9 @@ def test_escalate_to_plan_moves_running_automatic_change() -> None:
 def test_escalate_to_plan_rejects_other_states() -> None:
     env = _env()
     ask = _submit(env, RequestKind.ASK, to="a", frm="b", key="k-ask")
-    env.svc.claim("n1")
+    running_ask = env.svc.claim("n1")
+    assert running_ask is not None and running_ask.id == ask.id
+    assert running_ask.status is _S.RUNNING
     with pytest.raises(InvalidTransition):
         env.svc.escalate_to_plan(ask.id)
     approved = _running_change(env)  # policy APPROVED
@@ -108,6 +114,18 @@ def test_escalate_to_plan_rejects_other_states() -> None:
     assert queued.status is _S.QUEUED
     with pytest.raises(InvalidTransition):
         env.svc.escalate_to_plan(queued.id)
+
+
+def test_escalate_without_claim_raises_and_changes_nothing() -> None:
+    env = _env()
+    req = _submit(env, RequestKind.CHANGE, to="a", frm="b")
+    running = env.svc.claim("n1")
+    assert running is not None
+    env.clock.advance(QUEUE_LEASE + timedelta(seconds=1))  # lease lapsed
+    with pytest.raises(InvalidTransition, match="escalate_without_claim"):
+        env.svc.escalate_to_plan(req.id)
+    assert env.requests.get(req.id) == running
+    assert "request.escalated" not in _types(env)
 
 
 def test_fail_records_partial_usage() -> None:
@@ -265,3 +283,39 @@ def test_prepare_returns_none_for_excluded_service() -> None:
     )
     assert rig.memory.prepare("alpha", MemoryKind.DOC, "x", "t") is None
     assert rig.trace.list() == []
+
+
+def _gated_rig() -> _Rig:
+    rig = _Rig()
+    rig.registry.upsert(Service("beta", node="n", path="/b"))
+    return rig
+
+
+def _exclude(rig: _Rig, name: str) -> None:
+    rig.registry.upsert(Service(name, node="n", path="/x", memory=MemoryScope.EXCLUDE))
+
+
+def test_reply_store_rechecks_sender() -> None:
+    rig = _gated_rig()
+    req = replace(make_request(), from_service="beta", to_service="alpha")
+    reply = Reply(req.id, "answer", Usage(), T0)
+    prepared = rig.memory.prepare_reply(req, reply)
+    assert prepared is not None
+    _exclude(rig, "beta")  # the sender, not the owner
+    assert rig.memory.store(prepared) == 0
+    assert rig.calls == 0
+    assert [e.type for e in rig.trace.list()] == ["memory.skipped"]
+
+
+def test_contract_store_rechecks_every_party() -> None:
+    rig = _gated_rig()
+    c = Contract(
+        "c1", "api", ("alpha", "beta"), "text", 1, ContractStatus.AGREED,
+        frozenset(), (), T0,
+    )  # fmt: skip
+    prepared = rig.memory.prepare_contract(c)
+    assert len(prepared) == 2
+    _exclude(rig, "beta")
+    assert [rig.memory.store(p) for p in prepared] == [0, 0]
+    assert rig.calls == 0
+    assert [e.type for e in rig.trace.list()] == ["memory.skipped"] * 2

@@ -62,6 +62,8 @@ class PreparedSource:
     chunks: tuple[MemoryChunk, ...]
     vectors: tuple[tuple[float, ...], ...]
     redactions: int
+    gate: tuple[ServiceName, ...] = ()
+    """Services that must all still be included at store time (empty: `service`)."""
 
 
 @runtime_checkable
@@ -178,7 +180,12 @@ class MemoryService:
         self._ids = ids
 
     def prepare(
-        self, service: ServiceName, kind: MemoryKind, source_ref: str, text: str
+        self,
+        service: ServiceName,
+        kind: MemoryKind,
+        source_ref: str,
+        text: str,
+        gate: tuple[ServiceName, ...] | None = None,
     ) -> PreparedSource | None:
         """Redact, chunk and embed `text`. Writes nothing and traces nothing,
         so a caller may run it outside a unit of work. None if excluded."""
@@ -208,13 +215,15 @@ class MemoryService:
             chunks=chunks,
             vectors=vectors,
             redactions=sum(redacted.counts.values()),
+            gate=(service,) if gate is None else gate,
         )
 
     def store(self, prepared: PreparedSource) -> int:
-        """Persist a prepared source, re-checking the service's memory scope
-        (it may have changed since `prepare`)."""
+        """Persist a prepared source, re-checking the memory scope of every
+        gated service (it may have changed since `prepare`)."""
         service, kind, ref = prepared.service, prepared.kind, prepared.source_ref
-        if self._require(service).memory is MemoryScope.EXCLUDE:
+        gate = prepared.gate or (service,)
+        if any(self._require(g).memory is MemoryScope.EXCLUDE for g in gate):
             return self._skip(service, kind, ref)
         self._store.replace_source(
             service, kind, ref, prepared.chunks, prepared.vectors
@@ -267,7 +276,13 @@ class MemoryService:
         if sender.memory is MemoryScope.EXCLUDE:
             return None
         text = f"Q: {req.body}\n\nA: {reply.body}"
-        return self.prepare(req.to_service, MemoryKind.REPLY, req.id, text)
+        return self.prepare(
+            req.to_service,
+            MemoryKind.REPLY,
+            req.id,
+            text,
+            gate=(req.to_service, req.from_service),
+        )
 
     def ingest_reply(self, req: Request, reply: Reply) -> int:
         """Stores nothing if either side of the exchange is excluded."""
@@ -285,7 +300,9 @@ class MemoryService:
         if any(p.memory is MemoryScope.EXCLUDE for p in parties):
             return []
         prepared = (
-            self.prepare(party, MemoryKind.CONTRACT, c.id, c.text)
+            self.prepare(
+                party, MemoryKind.CONTRACT, c.id, c.text, gate=tuple(c.parties)
+            )
             for party in c.parties
         )
         return [p for p in prepared if p is not None]
