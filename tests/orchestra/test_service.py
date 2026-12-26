@@ -730,3 +730,18 @@ def test_cancel_does_not_expire_unrelated_requests(env: Env) -> None:
     stored = env.requests.get(bystander.id)
     assert stored is not None and stored.status is _S.QUEUED
     assert "request.expired" not in [e.type for e in env.trace.list()]
+
+
+def test_authorize_action_passes_the_automatic_allow_list(env: Env) -> None:
+    req = _submit(env, RequestKind.CHANGE, to="a", frm="b")
+    running = env.svc.claim("n1")
+    assert running is not None and running.status is _S.RUNNING
+    denied = env.svc.authorize_action(req.id, StepCategory.RESTART, "pytest -q")
+    assert denied == ActionCheck(False, "per_action_approval_required")
+    allowed = env.svc.authorize_action(
+        req.id, StepCategory.RESTART, "pytest -q", automatic_allowed=True
+    )
+    assert allowed == ActionCheck(True, "")
+    types = [e.type for e in env.trace.list()[-2:]]
+    assert types == ["action.denied", "action.allowed"]  # nothing consumed
+    assert env.requests.get(req.id) == running

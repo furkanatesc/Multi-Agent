@@ -218,3 +218,31 @@ def test_initial_status_unknown_policy_fails_closed(kind: RequestKind) -> None:
 def test_initial_status_unknown_kind_needs_planning() -> None:
     kind = cast(RequestKind, "mystery")
     assert initial_status(kind, Policy.APPROVED) is RequestStatus.PLANNING
+
+
+@pytest.mark.parametrize("kind", [RequestKind.CHANGE, RequestKind.HANDOFF])
+def test_automatic_allow_list_permits_listed_restart(kind: RequestKind) -> None:
+    req = make_request(kind=kind, policy_snapshot=Policy.AUTOMATIC)
+    for category in PER_ACTION_CATEGORIES:
+        listed = check_action(req, category, "pytest -q", automatic_allowed=True)
+        assert listed == ActionCheck(True, "")
+        unlisted = check_action(req, category, "pytest -q")
+        assert unlisted == ActionCheck(False, "per_action_approval_required")
+    # the flag changes nothing outside the automatic per-action branch
+    assert check_action(
+        req, StepCategory.EDIT, "a.py", automatic_allowed=True
+    ) == ActionCheck(True, "")
+    approved = make_request(kind=kind, policy_snapshot=Policy.APPROVED, plan=None)
+    assert check_action(
+        approved, StepCategory.RESTART, "x", automatic_allowed=True
+    ) == ActionCheck(False, "no_approved_plan")
+    ask = make_request(kind=RequestKind.ASK, policy_snapshot=Policy.AUTOMATIC)
+    assert check_action(
+        ask, StepCategory.RESTART, "x", automatic_allowed=True
+    ) == ActionCheck(False, "read_only_request")
+    planning = make_request(
+        kind=kind, policy_snapshot=Policy.AUTOMATIC, status=RequestStatus.PLANNING
+    )
+    assert check_action(
+        planning, StepCategory.RESTART, "x", automatic_allowed=True
+    ) == ActionCheck(False, "planning_read_only")

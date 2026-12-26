@@ -56,13 +56,25 @@ def initial_status(kind: RequestKind, policy: Policy) -> RequestStatus:
     return RequestStatus.PLANNING
 
 
-def check_action(req: Request, category: StepCategory, target: str) -> ActionCheck:
+def check_action(
+    req: Request,
+    category: StepCategory,
+    target: str,
+    *,
+    automatic_allowed: bool = False,
+) -> ActionCheck:
     """Decide whether `req` may perform `category` on `target`; deny by default.
 
     Only RUNNING requests follow the kind/policy/plan rules; PLANNING allows
     read-only COMMANDs; every other status is denied. Plan steps match by the
     first index with equal (category, target); duplicate steps are rejected at
     plan creation (attach_plan), not here.
+
+    `automatic_allowed` is the caller's verdict that `target` is on the
+    service's ``automatic_actions`` list (the hub decides it from its own
+    config). It matters only for a RUNNING change/handoff under the automatic
+    policy, where it lets a restart/deploy/send run without a plan; it never
+    widens any other branch.
     """
     if req.status is RequestStatus.PLANNING:
         if category is StepCategory.COMMAND:
@@ -80,6 +92,8 @@ def check_action(req: Request, category: StepCategory, target: str) -> ActionChe
 
     if req.policy_snapshot is Policy.AUTOMATIC:
         if category in PER_ACTION_CATEGORIES:
+            if automatic_allowed:
+                return ActionCheck(True, "")
             return _deny(DenyReason.PER_ACTION_APPROVAL_REQUIRED)
         if category in (StepCategory.EDIT, StepCategory.COMMAND):
             return ActionCheck(True, "")

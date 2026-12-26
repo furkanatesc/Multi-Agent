@@ -39,6 +39,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
+from src.orchestra.core.commands import (
+    has_shell_metachar,
+    matches_any,
+    normalize_command,
+)
 from src.orchestra.core.types import (
     AgentSession,
     AgentSessionState,
@@ -105,6 +110,17 @@ UNKNOWN_REQUEST = "unknown_request"
 UNKNOWN_RUNTIME = "unknown"
 # A stored resume ref is kept by heartbeats while its request still waits.
 _RESUMABLE = (RequestStatus.AWAITING_APPROVAL, RequestStatus.QUEUED)
+
+
+def _on_automatic_list(hub: Hub, req: Request, target: str) -> bool:
+    """The hub's own verdict (never the node's) that `target` is on the
+    target service's ``automatic_actions``: whole-string, case-sensitive
+    fnmatch on the whitespace-normalised command; a command with shell
+    metacharacters is never listed (``core/commands.py``)."""
+    if has_shell_metachar(target):
+        return False
+    globs = hub.config_view.service_commands(req.to_service).automatic
+    return matches_any(globs, normalize_command(target))
 
 
 # -- scope -----------------------------------------------------------------------
@@ -307,9 +323,12 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
     @api.post("/requests/{req_id}/authorize", response_model=AuthorizeOut)
     def authorize(req_id: str, body: AuthorizeIn, node: NodeDep) -> AuthorizeOut:
         with hub.unit_of_work() as uow:
-            own_request(uow, node, req_id)
+            req = own_request(uow, node, req_id)
             check = uow.orchestration.authorize_action(
-                req_id, body.category, body.target
+                req_id,
+                body.category,
+                body.target,
+                automatic_allowed=_on_automatic_list(hub, req, body.target),
             )
         return AuthorizeOut(
             allowed=check.allowed, reason=str(check.reason), step_index=check.step_index

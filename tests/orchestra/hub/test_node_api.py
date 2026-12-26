@@ -707,6 +707,45 @@ def test_authorize_consumes_one_shot_over_http(hub: Hub, client: TestClient) -> 
 
 
 @integration
+def test_authorize_uses_the_hub_automatic_allow_list(client: TestClient) -> None:
+    req = _submit(client, "auto-b", to="svc-b", kind="change")
+    claimed = _claim(client)
+    assert claimed is not None and claimed["request"]["id"] == req["id"]
+    assert claimed["profile"] == "change"
+    url = f"{P}/requests/{req['id']}/authorize"
+
+    def auth(category: str, target: str) -> Any:
+        resp = client.post(
+            url, headers=N1, json={"category": category, "target": target}
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    allowed = {"allowed": True, "reason": "", "step_index": None}
+    denied = {
+        "allowed": False,
+        "reason": "per_action_approval_required",
+        "step_index": None,
+    }
+    assert auth("restart", "pytest -q") == allowed  # svc-b automatic: ["pytest*"]
+    assert auth("restart", "  pytest   -q ") == allowed  # whitespace-normalised
+    assert auth("restart", "pytest -q; rm -rf .") == denied  # metacharacters
+    assert auth("restart", "Pytest -q") == denied  # case-sensitive
+    assert auth("restart", "systemctl restart svc-b") == denied  # action, not listed
+
+
+@integration
+def test_authorize_automatic_list_is_per_service(hub: Hub, client: TestClient) -> None:
+    req_id = _approved_plan_running(hub, client, key="auto-c")  # svc-c: approved
+    resp = client.post(
+        f"{P}/requests/{req_id}/authorize",
+        headers=N1,
+        json={"category": "restart", "target": "pytest -q"},
+    )
+    assert resp.json()["allowed"] is False
+
+
+@integration
 def test_lease_and_fail(client: TestClient, pg_committing_engine: Engine) -> None:
     req_id = _running_ask(client)
     lease = client.post(f"{P}/requests/{req_id}/lease", headers=N1, json={})

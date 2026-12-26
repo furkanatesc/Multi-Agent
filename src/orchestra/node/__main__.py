@@ -26,12 +26,12 @@ Components = tuple[Callable[[], AgentRuntime], Worktrees, GateFactory]
 def components(settings: NodeSettings) -> Components:
     """The runtime factory, worktrees and gate factory for `settings`.
 
-    Placeholder until the permission gate (Task 5), git worktrees (Task 6)
-    and the CLI/SDK runtimes (Task 8) exist: the node must not run agents
-    without its gate, so it refuses to start."""
+    The gate factory is ``src.orchestra.node.gate.make_gate``; this stays a
+    placeholder until git worktrees (Task 6) and the CLI/SDK runtimes (Task 8)
+    exist, and the node refuses to start without them."""
     raise ConfigError(
-        f"the {settings.RUNTIME} runtime, permission gate and worktrees are not "
-        "available in this build yet"
+        f"the {settings.RUNTIME} runtime and worktrees are not available in "
+        "this build yet"
     )
 
 

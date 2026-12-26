@@ -489,11 +489,19 @@ class OrchestrationService:
         return moved
 
     def authorize_action(
-        self, req_id: RequestId, category: StepCategory, target: str
+        self,
+        req_id: RequestId,
+        category: StepCategory,
+        target: str,
+        *,
+        automatic_allowed: bool = False,
     ) -> ActionCheck:
-        """Check an action against the stored request and trace the verdict."""
+        """Check an action against the stored request and trace the verdict.
+
+        `automatic_allowed`: `target` is on the service's automatic allow-list
+        (see :func:`check_action`); decided by the hub, never by a node."""
         req = self._get(req_id)
-        check = check_action(req, category, target)
+        check = check_action(req, category, target, automatic_allowed=automatic_allowed)
         payload: dict[str, object] = {
             "category": str(category),
             "target": target,
