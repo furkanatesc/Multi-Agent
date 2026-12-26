@@ -1,0 +1,183 @@
+"""The node's main loop: presence heartbeat plus ``MAX_PARALLEL`` claim loops.
+
+- The heartbeat thread reports capabilities (``runtime:<cli|sdk>``,
+  ``os:<platform>``) and the runner's sessions every
+  ``NODE_HEARTBEAT_SECONDS``.
+- Each claim loop long-polls ``claim(CLAIM_WAIT_SECONDS)`` and hands a claim
+  to the runner under a per-service lock: one request per service at a time
+  on this node. While a claim waits for its service's lock, a
+  :class:`LeaseKeeper` keeps its lease; if the lease is lost meanwhile, the
+  claim is dropped (the hub has already reaped it).
+- ``HubUnavailable`` (and other hub errors) back off 1 → 2 → … → 30 s; a
+  successful claim call resets the delay. ``NodeAuthError`` is fatal: the
+  worker records ``fatal`` and sets the stop event.
+- Stopping drains: no loop claims again once ``stop`` is set, and
+  ``run_forever`` returns only after every run in progress has reported. A
+  claim that arrives while stopping is still run (the node holds its lease).
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from collections.abc import Callable
+from typing import Protocol
+
+from src.core.logging import logger
+from src.orchestra.node.lease import LeaseKeeper
+from src.orchestra.node.models import Claim, SessionReport
+from src.orchestra.node.ports import (
+    CLAIM_WAIT_SECONDS,
+    HEARTBEAT_SECONDS,
+    NODE_HEARTBEAT_SECONDS,
+    HubError,
+    NodeAuthError,
+    NodeTransport,
+)
+from src.orchestra.node.settings import NodeSettings
+
+BACKOFF_INITIAL = 1.0
+BACKOFF_MAX = 30.0
+
+
+class ClaimHandler(Protocol):
+    """What the worker needs of the :class:`~src.orchestra.node.runner.Runner`."""
+
+    def handle(self, claim: Claim) -> None: ...
+
+    def sessions(self) -> list[SessionReport]: ...
+
+
+def _wait(stop: threading.Event, seconds: float) -> bool:
+    return stop.wait(seconds)
+
+
+class Worker:
+    def __init__(
+        self,
+        settings: NodeSettings,
+        transport: NodeTransport,
+        runner: ClaimHandler,
+        *,
+        wait: Callable[[threading.Event, float], bool] = _wait,
+        poll_seconds: float = 0.5,
+        node_heartbeat_seconds: float = NODE_HEARTBEAT_SECONDS,
+        lease_seconds: float = HEARTBEAT_SECONDS,
+        claim_wait: float = CLAIM_WAIT_SECONDS,
+        platform: str = sys.platform,
+    ) -> None:
+        self._settings = settings
+        self._t = transport
+        self._runner = runner
+        self._wait = wait  # backoff sleep; returns True once stopping
+        self._poll = poll_seconds
+        self._beat_every = node_heartbeat_seconds
+        self._lease_seconds = lease_seconds
+        self._claim_wait = claim_wait
+        self._platform = platform
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+        self.fatal: str | None = None
+
+    def capabilities(self) -> list[str]:
+        return [f"runtime:{self._settings.RUNTIME}", f"os:{self._platform}"]
+
+    def run_forever(self, stop: threading.Event) -> None:
+        threads = [
+            threading.Thread(
+                target=self._heartbeat_loop,
+                args=(stop,),
+                name="orchestra-heartbeat",
+                daemon=True,
+            )
+        ]
+        threads += [
+            threading.Thread(
+                target=self._claim_loop,
+                args=(stop,),
+                name=f"orchestra-claim-{i}",
+                daemon=True,
+            )
+            for i in range(self._settings.MAX_PARALLEL)
+        ]
+        logger.info(
+            "orchestra.node_start",
+            node=self._settings.NAME,
+            loops=self._settings.MAX_PARALLEL,
+            runtime=self._settings.RUNTIME,
+        )
+        for t in threads:
+            t.start()
+        for t in threads:  # join with a timeout so Ctrl+C reaches the main thread
+            while t.is_alive():
+                t.join(self._poll)
+        logger.info("orchestra.node_stopped", node=self._settings.NAME)
+
+    # -- loops -----------------------------------------------------------------------
+
+    def _fatal(self, stop: threading.Event, reason: str) -> None:
+        self.fatal = reason
+        logger.error("orchestra.node_fatal", reason=reason)
+        stop.set()
+
+    def _heartbeat_loop(self, stop: threading.Event) -> None:
+        while True:
+            try:
+                self._t.heartbeat(self.capabilities(), self._runner.sessions())
+            except NodeAuthError:
+                self._fatal(stop, "node_unauthorized")
+                return
+            except Exception as exc:
+                logger.warning(
+                    "orchestra.node_heartbeat_failed", error=type(exc).__name__
+                )
+            if stop.wait(self._beat_every):
+                return
+
+    def _claim_loop(self, stop: threading.Event) -> None:
+        delay = BACKOFF_INITIAL
+        while not stop.is_set():
+            try:
+                claim = self._t.claim(self._claim_wait)
+            except NodeAuthError:
+                self._fatal(stop, "node_unauthorized")
+                return
+            except HubError as exc:
+                logger.warning(
+                    "orchestra.node_claim_failed",
+                    error=type(exc).__name__,
+                    retry_in=delay,
+                )
+                if self._wait(stop, delay):
+                    return
+                delay = min(delay * 2, BACKOFF_MAX)
+                continue
+            delay = BACKOFF_INITIAL
+            if claim is not None:
+                self._run(claim)
+
+    def _lock_for(self, service: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault(service, threading.Lock())
+
+    def _run(self, claim: Claim) -> None:
+        rid = claim.request_id
+        lock = self._lock_for(claim.service.name)
+        if not lock.acquire(blocking=False):
+            logger.info("orchestra.node_service_busy", request_id=rid)
+            with LeaseKeeper(self._t, rid, self._lease_seconds) as keeper:
+                lock.acquire()
+            if keeper.lost:
+                lock.release()
+                logger.warning("orchestra.node_claim_dropped", request_id=rid)
+                return
+        try:
+            self._runner.handle(claim)
+        except Exception as exc:
+            logger.error(
+                "orchestra.node_handle_crashed",
+                request_id=rid,
+                error=type(exc).__name__,
+            )
+        finally:
+            lock.release()
