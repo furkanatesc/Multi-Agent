@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 
 from src.orchestra.core._request_rules import (
     BUDGET_EXCEEDED,
@@ -239,8 +240,13 @@ class OrchestrationService:
     # -- planning and approval ----------------------------------------------
 
     def attach_plan(
-        self, req_id: RequestId, steps: Sequence[PlanStep], risk_notes: str
+        self,
+        req_id: RequestId,
+        steps: Sequence[PlanStep],
+        risk_notes: str,
+        usage: Usage | None = None,
     ) -> Request:
+        """Attach the planning run's plan; its `usage` is billed like fail's."""
         req = self._get(req_id)
         if req.status is not _S.PLANNING:
             raise InvalidTransition(f"{req.status} -> attach_plan")
@@ -253,8 +259,9 @@ class OrchestrationService:
         ack_claim(self._queue, req.id, now, "plan_before_claim")
         moved = replace(moved, plan=plan, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
+        priced = self._bill(req, usage, now)
         self._approvals.notify_pending(moved)
-        self._emit("plan.attached", moved, {"steps": len(plan.steps)})
+        self._emit("plan.attached", moved, {"steps": len(plan.steps)}, usage=priced)
         return moved
 
     def decide(
@@ -308,7 +315,11 @@ class OrchestrationService:
             moved, reason="", approved_actions=actions, deadline=now + APPROVAL_TTL
         )
 
-    def request_action_approval(self, req_id: RequestId, step_index: int) -> Request:
+    def request_action_approval(
+        self, req_id: RequestId, step_index: int, usage: Usage | None = None
+    ) -> Request:
+        """Hold a RUNNING request for a per-action approval; the interrupted
+        run's `usage` is billed like fail's."""
         req = self._get(req_id)
         now = self._clock.now()
         reason = f"action:{step_index}"
@@ -317,8 +328,11 @@ class OrchestrationService:
         ack_claim(self._queue, req.id, now, "action_without_claim")
         moved = replace(moved, deadline=now + APPROVAL_TTL)
         self._requests.update(moved)
+        priced = self._bill(req, usage, now)
         self._approvals.notify_pending(moved)
-        self._emit("approval.requested", moved, {"step_index": step_index})
+        self._emit(
+            "approval.requested", moved, {"step_index": step_index}, usage=priced
+        )
         return moved
 
     def cancel(self, req_id: RequestId, *, operator: str, note: str = "") -> Request:
@@ -395,19 +409,20 @@ class OrchestrationService:
         req = self._get(req_id)
         now = self._clock.now()
         moved = transition(req, _S.FAILED, now, reason=error)
-        priced = None if usage is None else self._prices.price(usage)
         self._requests.update(moved)
         release_claim(self._queue, req.id, now)
-        if priced is not None:
-            self._ledger.record(req.to_service, priced, now)
+        priced = self._bill(req, usage, now)
         self._emit("request.failed", moved, {"error": error}, usage=priced)
         return moved
 
-    def escalate_to_plan(self, req_id: RequestId) -> Request:
+    def escalate_to_plan(
+        self, req_id: RequestId, usage: Usage | None = None
+    ) -> Request:
         """Send a RUNNING automatic change back through planning and approval.
 
         The claim is released and the request re-queued on the target's node;
         the next claim hands it out as a planning run under policy APPROVED.
+        The interrupted run's `usage` is billed like fail's.
         """
         req = self._get(req_id)
         if (
@@ -423,8 +438,9 @@ class OrchestrationService:
         node = self._node_of(moved)
         ack_claim(self._queue, req.id, now, "escalate_without_claim")  # before writes
         self._requests.update(moved)
+        priced = self._bill(req, usage, now)
         self._queue.enqueue(moved.id, node)
-        self._emit("request.escalated", moved, {"node": node})
+        self._emit("request.escalated", moved, {"node": node}, usage=priced)
         return moved
 
     def heartbeat(self, req_id: RequestId) -> Request:
@@ -553,6 +569,15 @@ class OrchestrationService:
         if req is None:
             raise OrchestraError("unknown_request")
         return req
+
+    def _bill(self, req: Request, usage: Usage | None, now: datetime) -> Usage | None:
+        """Price `usage` and record it on the target service's ledger (N8:
+        spend is never lost); None when the node reported none."""
+        if usage is None:
+            return None
+        priced = self._prices.price(usage)
+        self._ledger.record(req.to_service, priced, now)
+        return priced
 
     def _node_of(self, req: Request) -> NodeName:
         service = self._registry.get(req.to_service)

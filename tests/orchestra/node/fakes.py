@@ -136,13 +136,18 @@ class FakeTransport:
         self._record("lease", request_id=request_id)
 
     def attach_plan(
-        self, request_id: str, steps: Sequence[PlanStep], risk_notes: str
+        self,
+        request_id: str,
+        steps: Sequence[PlanStep],
+        risk_notes: str,
+        usage: Usage | None = None,
     ) -> None:
         self._record(
             "attach_plan",
             request_id=request_id,
             steps=tuple(steps),
             risk_notes=risk_notes,
+            usage=usage,
         )
 
     def authorize(
@@ -160,17 +165,26 @@ class FakeTransport:
         return Authorization(True, "in_plan", None)
 
     def request_action_approval(
-        self, request_id: str, step_index: int, session_ref: str
+        self,
+        request_id: str,
+        step_index: int,
+        session_ref: str,
+        usage: Usage | None = None,
     ) -> None:
         self._record(
             "request_action_approval",
             request_id=request_id,
             step_index=step_index,
             session_ref=session_ref,
+            usage=usage,
         )
 
-    def escalate(self, request_id: str, session_ref: str) -> None:
-        self._record("escalate", request_id=request_id, session_ref=session_ref)
+    def escalate(
+        self, request_id: str, session_ref: str, usage: Usage | None = None
+    ) -> None:
+        self._record(
+            "escalate", request_id=request_id, session_ref=session_ref, usage=usage
+        )
 
     def complete(
         self, request_id: str, body: str, usage: Usage, delivered_ref: str = ""
@@ -305,6 +319,7 @@ class FakeWorktrees:
     finish_error: Exception | None = None
     created: list[Path] = field(default_factory=list)
     removed: list[Path] = field(default_factory=list)
+    discarded: list[Path] = field(default_factory=list)
     finished: list[Path] = field(default_factory=list)
 
     def _path(self, service_path: Path, request_id: str) -> Path:
@@ -328,6 +343,10 @@ class FakeWorktrees:
 
     def remove(self, path: Path) -> None:
         self.removed.append(path)
+
+    def discard(self, path: Path, request_id: str) -> None:
+        assert path.name == request_id
+        self.discarded.append(path)
 
     def sweep(self, now: datetime) -> list[Any]:
         return []

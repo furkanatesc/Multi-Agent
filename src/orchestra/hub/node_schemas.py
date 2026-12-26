@@ -84,6 +84,7 @@ class PlanStepIn(_In):
 class PlanIn(_In):
     steps: list[PlanStepIn] = Field(min_length=1)
     risk_notes: str = ""
+    usage: UsageIn | None = None  # the planning run's spend (N8)
 
 
 class AuthorizeIn(_In):
@@ -94,10 +95,12 @@ class AuthorizeIn(_In):
 class ActionApprovalIn(_In):
     step_index: int = Field(ge=0)
     session_ref: str = Field(min_length=1, max_length=512)
+    usage: UsageIn | None = None  # the interrupted run's spend (N8)
 
 
 class EscalateIn(_In):
     session_ref: str = Field(min_length=1, max_length=512)
+    usage: UsageIn | None = None  # the interrupted run's spend (N8)
 
 
 class CompleteIn(_In):

@@ -50,6 +50,7 @@ from src.orchestra.core.types import (
     RequestStatus,
     Service,
     ServiceName,
+    Usage,
 )
 from src.orchestra.hub.api import OrchestraRoute, search_memory
 from src.orchestra.hub.auth import ApiError
@@ -87,6 +88,7 @@ from src.orchestra.hub.node_schemas import (
     OkOut,
     PlanIn,
     SubmitIn,
+    UsageIn,
 )
 from src.orchestra.hub.queue_waiter import POLL_SECONDS, QueueWaiter
 from src.orchestra.hub.schemas import (
@@ -225,6 +227,10 @@ def _beat_session(
     )
 
 
+def _usage(body: UsageIn | None) -> Usage | None:
+    return None if body is None else body.to_usage()
+
+
 # -- the router --------------------------------------------------------------------
 
 
@@ -293,7 +299,9 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
         steps = [PlanStep(s.category, s.target, s.detail) for s in body.steps]
         with hub.unit_of_work() as uow:
             own_request(uow, node, req_id)
-            moved = uow.orchestration.attach_plan(req_id, steps, body.risk_notes)
+            moved = uow.orchestration.attach_plan(
+                req_id, steps, body.risk_notes, _usage(body.usage)
+            )
         return RequestOut.from_request(moved)
 
     @api.post("/requests/{req_id}/authorize", response_model=AuthorizeOut)
@@ -313,7 +321,9 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
     ) -> RequestOut:
         with hub.unit_of_work() as uow:
             req = own_request(uow, node, req_id)
-            moved = uow.orchestration.request_action_approval(req_id, body.step_index)
+            moved = uow.orchestration.request_action_approval(
+                req_id, body.step_index, _usage(body.usage)
+            )
             record_session(
                 uow,
                 service=req.to_service,
@@ -328,7 +338,7 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
     def escalate(req_id: str, body: EscalateIn, node: NodeDep) -> RequestOut:
         with hub.unit_of_work() as uow:
             req = own_request(uow, node, req_id)
-            moved = uow.orchestration.escalate_to_plan(req_id)
+            moved = uow.orchestration.escalate_to_plan(req_id, _usage(body.usage))
             record_session(
                 uow,
                 service=req.to_service,
@@ -353,10 +363,9 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
 
     @api.post("/requests/{req_id}/fail", response_model=RequestOut)
     def fail(req_id: str, body: FailIn, node: NodeDep) -> RequestOut:
-        usage = None if body.usage is None else body.usage.to_usage()
         with hub.unit_of_work() as uow:
             own_request(uow, node, req_id)
-            moved = uow.orchestration.fail(req_id, body.error, usage)
+            moved = uow.orchestration.fail(req_id, body.error, _usage(body.usage))
         return RequestOut.from_request(moved)
 
     # -- speaking as an own service ----------------------------------------------

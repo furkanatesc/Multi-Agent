@@ -319,3 +319,52 @@ def test_contract_store_rechecks_every_party() -> None:
     assert [rig.memory.store(p) for p in prepared] == [0, 0]
     assert rig.calls == 0
     assert [e.type for e in rig.trace.list()] == ["memory.skipped"] * 2
+
+
+def _billed(env: Env, req_id: str, event_type: str) -> None:
+    """N8: the reported usage is priced, on the ledger and on the trace."""
+    assert env.ledger.total_for_day("b", T0.date()).total_tokens == 15
+    event = [e for e in env.trace.list(req_id) if e.type == event_type][-1]
+    assert event.usage is not None and event.usage.total_tokens == 15
+    assert event.usage.cost_usd > 0
+
+
+USAGE = Usage(input_tokens=10, output_tokens=5, model="m")
+
+
+def test_attach_plan_bills_planning_usage() -> None:
+    env = _env()
+    req = _submit(env, RequestKind.CHANGE)
+    assert env.svc.claim("n2") is not None
+    env.svc.attach_plan(req.id, (EDIT,), "r", usage=USAGE)
+    _billed(env, req.id, "plan.attached")
+
+
+def test_request_action_approval_bills_run_usage() -> None:
+    env = _env()
+    req = _submit(env, RequestKind.CHANGE)
+    assert env.svc.claim("n2") is not None
+    env.svc.attach_plan(req.id, (EDIT, RESTART), "r")
+    env.svc.decide(req.id, Verdict.APPROVE, operator="op")
+    assert env.svc.claim("n2") is not None
+    env.svc.request_action_approval(req.id, 1, usage=USAGE)
+    _billed(env, req.id, "approval.requested")
+
+
+def test_escalate_to_plan_bills_run_usage() -> None:
+    env = _env()
+    req = _submit(env, RequestKind.CHANGE, to="a", frm="b")
+    assert env.svc.claim("n1") is not None
+    env.svc.escalate_to_plan(req.id, usage=USAGE)
+    assert env.ledger.total_for_day("a", T0.date()).total_tokens == 15
+    event = [e for e in env.trace.list(req.id) if e.type == "request.escalated"][-1]
+    assert event.usage is not None and event.usage.total_tokens == 15
+
+
+def test_refused_report_bills_nothing() -> None:
+    env = _env()
+    req = _submit(env, RequestKind.CHANGE)
+    assert env.svc.claim("n2") is not None
+    with pytest.raises(OrchestraError, match="duplicate_plan_step"):
+        env.svc.attach_plan(req.id, (EDIT, EDIT), "r", usage=USAGE)
+    assert env.ledger.total_for_day("b", T0.date()).total_tokens == 0

@@ -188,6 +188,8 @@ def test_409_retry_gives_up_as_conflict() -> None:
         httpx.ConnectError("refused"),
         httpx.ReadTimeout("slow"),
         httpx.RemoteProtocolError("bad"),
+        httpx.DecodingError("gzip"),
+        httpx.TooManyRedirects("loop"),
     ],
 )
 def test_connection_errors_map_to_hub_unavailable(exc: Exception) -> None:
@@ -260,8 +262,10 @@ def test_report_routes_and_bodies() -> None:
         "target": "systemctl restart api",
     }
     t, rec = _transport(_ok({"id": "req-1"}))
-    t.attach_plan("req-1", [PlanStep(StepCategory.EDIT, "a.py", "d")], "risky")
-    t.request_action_approval("req-1", 0, "sess-9")
+    t.attach_plan(
+        "req-1", [PlanStep(StepCategory.EDIT, "a.py", "d")], "risky", Usage(3)
+    )
+    t.request_action_approval("req-1", 0, "sess-9", Usage(output_tokens=4))
     t.escalate("req-1", "sess-9")
     t.fail("req-1", "request_budget_exceeded", Usage(output_tokens=7))
     t.fail("req-1", "no_plan_returned")
@@ -277,9 +281,19 @@ def test_report_routes_and_bodies() -> None:
     assert bodies[0] == {
         "steps": [{"category": "edit", "target": "a.py", "detail": "d"}],
         "risk_notes": "risky",
+        "usage": {
+            "input_tokens": 3,
+            "output_tokens": 0,
+            "cache_tokens": 0,
+            "model": "",
+        },
     }
-    assert bodies[1] == {"step_index": 0, "session_ref": "sess-9"}
-    assert bodies[2] == {"session_ref": "sess-9"}
+    assert bodies[1]["usage"]["output_tokens"] == 4
+    assert {k: v for k, v in bodies[1].items() if k != "usage"} == {
+        "step_index": 0,
+        "session_ref": "sess-9",
+    }
+    assert bodies[2] == {"session_ref": "sess-9", "usage": None}
     assert bodies[3]["error"] == "request_budget_exceeded"
     assert bodies[3]["usage"]["output_tokens"] == 7
     assert bodies[4] == {"error": "no_plan_returned", "usage": None}

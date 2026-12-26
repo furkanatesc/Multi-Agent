@@ -7,7 +7,8 @@
 - 401 → :class:`NodeAuthError`; 409 → :class:`HubConflict` (``{"error":
   "retry"}`` is retried up to ``RETRIES`` times first: the hub rolled back a
   serialization failure, so a repeat is safe); other 4xx →
-  :class:`HubRefused`; 5xx, connection errors and timeouts →
+  :class:`HubRefused`; 5xx and every httpx error (connection, timeout,
+  decoding, redirects) →
   :class:`HubUnavailable`; unreadable JSON → :class:`HubBadResponse`.
 - Timeouts: ``DEFAULT_TIMEOUT``; the long-poll claim ``CLAIM_TIMEOUT``.
 - ``trust_env=False``: no proxy from the environment ever sees the token.
@@ -76,6 +77,10 @@ def _usage(u: Usage) -> dict[str, Any]:
         "cache_tokens": u.cache_tokens,
         "model": u.model,
     }
+
+
+def _opt_usage(u: Usage | None) -> dict[str, Any] | None:
+    return None if u is None else _usage(u)
 
 
 def _rid(request_id: str) -> str:
@@ -240,7 +245,7 @@ class HttpNodeTransport:
                     headers=headers,
                     timeout=timeout,
                 )
-            except httpx.TransportError as exc:
+            except httpx.HTTPError as exc:  # transport, decoding, redirects
                 raise HubUnavailable(type(exc).__name__) from None
             if resp.status_code < 400:
                 return resp
@@ -319,7 +324,11 @@ class HttpNodeTransport:
         self._call("POST", f"/requests/{_rid(request_id)}/lease", {})
 
     def attach_plan(
-        self, request_id: str, steps: Sequence[PlanStep], risk_notes: str
+        self,
+        request_id: str,
+        steps: Sequence[PlanStep],
+        risk_notes: str,
+        usage: Usage | None = None,
     ) -> None:
         self._call(
             "POST",
@@ -334,6 +343,7 @@ class HttpNodeTransport:
                     for s in steps
                 ],
                 "risk_notes": risk_notes,
+                "usage": _opt_usage(usage),
             },
         )
 
@@ -356,19 +366,29 @@ class HttpNodeTransport:
         return auth
 
     def request_action_approval(
-        self, request_id: str, step_index: int, session_ref: str
+        self,
+        request_id: str,
+        step_index: int,
+        session_ref: str,
+        usage: Usage | None = None,
     ) -> None:
         self._call(
             "POST",
             f"/requests/{_rid(request_id)}/action-approval",
-            {"step_index": step_index, "session_ref": session_ref},
+            {
+                "step_index": step_index,
+                "session_ref": session_ref,
+                "usage": _opt_usage(usage),
+            },
         )
 
-    def escalate(self, request_id: str, session_ref: str) -> None:
+    def escalate(
+        self, request_id: str, session_ref: str, usage: Usage | None = None
+    ) -> None:
         self._call(
             "POST",
             f"/requests/{_rid(request_id)}/escalate",
-            {"session_ref": session_ref},
+            {"session_ref": session_ref, "usage": _opt_usage(usage)},
         )
 
     def complete(
@@ -384,7 +404,7 @@ class HttpNodeTransport:
         self._call(
             "POST",
             f"/requests/{_rid(request_id)}/fail",
-            {"error": error, "usage": None if usage is None else _usage(usage)},
+            {"error": error, "usage": _opt_usage(usage)},
         )
 
     # -- speaking as a service of this node ------------------------------------

@@ -8,9 +8,11 @@
   on this node. While a claim waits for its service's lock, a
   :class:`LeaseKeeper` keeps its lease; if the lease is lost meanwhile, the
   claim is dropped (the hub has already reaped it).
-- ``HubUnavailable`` (and other hub errors) back off 1 → 2 → … → 30 s; a
-  successful claim call resets the delay. ``NodeAuthError`` is fatal: the
-  worker records ``fatal`` and sets the stop event.
+- ``HubUnavailable`` (and any other claim error) backs off 1 → 2 → … → 30 s;
+  a successful claim call resets the delay. ``NodeAuthError`` is fatal: the
+  worker records ``fatal`` and sets the stop event. Should every claim loop
+  die anyway (a bug), the worker records ``fatal = "claim_loops_died"`` and
+  stops, so the process exits non-zero instead of idling unseen.
 - Stopping drains: no loop claims again once ``stop`` is set, and
   ``run_forever`` returns only after every run in progress has reported. A
   claim that arrives while stopping is still run (the node holds its lease).
@@ -30,7 +32,6 @@ from src.orchestra.node.ports import (
     CLAIM_WAIT_SECONDS,
     HEARTBEAT_SECONDS,
     NODE_HEARTBEAT_SECONDS,
-    HubError,
     NodeAuthError,
     NodeTransport,
 )
@@ -93,7 +94,7 @@ class Worker:
         ]
         threads += [
             threading.Thread(
-                target=self._claim_loop,
+                target=self._claim_thread,
                 args=(stop,),
                 name=f"orchestra-claim-{i}",
                 daemon=True,
@@ -108,9 +109,14 @@ class Worker:
         )
         for t in threads:
             t.start()
-        for t in threads:  # join with a timeout so Ctrl+C reaches the main thread
+        heartbeat, loops = threads[0], threads[1:]
+        for t in loops:  # join with a timeout so Ctrl+C reaches the main thread
             while t.is_alive():
                 t.join(self._poll)
+        if not stop.is_set():  # every claim loop ended without being stopped
+            self._fatal(stop, "claim_loops_died")
+        while heartbeat.is_alive():
+            heartbeat.join(self._poll)
         logger.info("orchestra.node_stopped", node=self._settings.NAME)
 
     # -- loops -----------------------------------------------------------------------
@@ -134,6 +140,12 @@ class Worker:
             if stop.wait(self._beat_every):
                 return
 
+    def _claim_thread(self, stop: threading.Event) -> None:
+        try:
+            self._claim_loop(stop)
+        except Exception as exc:
+            logger.error("orchestra.node_claim_loop_crashed", error=type(exc).__name__)
+
     def _claim_loop(self, stop: threading.Event) -> None:
         delay = BACKOFF_INITIAL
         while not stop.is_set():
@@ -142,7 +154,7 @@ class Worker:
             except NodeAuthError:
                 self._fatal(stop, "node_unauthorized")
                 return
-            except HubError as exc:
+            except Exception as exc:  # HubError mostly; never let the loop die
                 logger.warning(
                     "orchestra.node_claim_failed",
                     error=type(exc).__name__,

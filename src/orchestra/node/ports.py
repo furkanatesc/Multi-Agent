@@ -97,7 +97,11 @@ class HubBadResponse(HubError):  # noqa: N818
 
 
 class NodeTransport(Protocol):
-    """Node → hub calls, one per node API route. Raises :class:`HubError`s."""
+    """Node → hub calls, one per node API route. Raises :class:`HubError`s.
+
+    Every call that ends a run (``attach_plan``, ``request_action_approval``,
+    ``escalate``, ``complete``, ``fail``) carries the run's usage, so the hub
+    bills it (N8: spend is never lost)."""
 
     # presence and claiming
     def heartbeat(
@@ -110,7 +114,11 @@ class NodeTransport(Protocol):
     def lease(self, request_id: str) -> None: ...
 
     def attach_plan(
-        self, request_id: str, steps: Sequence[PlanStep], risk_notes: str
+        self,
+        request_id: str,
+        steps: Sequence[PlanStep],
+        risk_notes: str,
+        usage: Usage | None = None,
     ) -> None: ...
 
     def authorize(
@@ -118,10 +126,16 @@ class NodeTransport(Protocol):
     ) -> Authorization: ...
 
     def request_action_approval(
-        self, request_id: str, step_index: int, session_ref: str
+        self,
+        request_id: str,
+        step_index: int,
+        session_ref: str,
+        usage: Usage | None = None,
     ) -> None: ...
 
-    def escalate(self, request_id: str, session_ref: str) -> None: ...
+    def escalate(
+        self, request_id: str, session_ref: str, usage: Usage | None = None
+    ) -> None: ...
 
     def complete(
         self, request_id: str, body: str, usage: Usage, delivered_ref: str = ""
@@ -266,11 +280,23 @@ class WorktreeNotice:
 
 
 class Worktrees(Protocol):
-    """Git worktrees for change runs (implemented in Task 6)."""
+    """Git worktrees for change runs (implemented in Task 6).
+
+    One worktree per request, on branch ``orchestra/<request_id>``. A change
+    run never commits before ``finish``, so a branch without a delivery holds
+    no work. Cleanup comes in two strengths:
+
+    - ``remove``: the directory only, the branch stays (TTL sweep, cleanup
+      after a delivery whose branch awaits review);
+    - ``discard``: the directory **and** the branch (the runner, after the hub
+      accepted an escalation or a failure of an undelivered run). The same
+      request id can come back (escalate → plan run → change run), and
+      ``create`` must then find no branch.
+    """
 
     def create(self, service_path: Path, request_id: str) -> Path:
-        """A new worktree on branch ``orchestra/<request_id>``; raises if it
-        exists."""
+        """A new worktree on a new branch ``orchestra/<request_id>``; raises
+        if the directory or the branch exists."""
         ...
 
     def find(self, service_path: Path, request_id: str) -> Path | None:
@@ -284,6 +310,11 @@ class Worktrees(Protocol):
 
     def remove(self, path: Path) -> None:
         """Remove the worktree directory, keeping its branch."""
+        ...
+
+    def discard(self, path: Path, request_id: str) -> None:
+        """Remove the worktree directory and delete branch
+        ``orchestra/<request_id>`` (it holds no delivered work)."""
         ...
 
     def sweep(self, now: datetime) -> list[WorktreeNotice]: ...

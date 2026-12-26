@@ -301,3 +301,44 @@ def test_stop_handler_sets_stop_then_aborts() -> None:
         signal.signal(signal.SIGINT, previous)
         if sigbreak is not None:
             signal.signal(sigbreak, previous_break)
+
+
+def test_unexpected_claim_error_backs_off_instead_of_killing_the_loop() -> None:
+    stop, done = threading.Event(), threading.Event()
+    transport = FakeTransport(claims=[ValueError("odd"), make_claim(request_id="r-1")])
+    delays: list[float] = []
+
+    def wait(event: threading.Event, seconds: float) -> bool:
+        delays.append(seconds)
+        return event.is_set()
+
+    runner = FakeRunner(lambda _c: done.set())
+    transport.on_claim_empty = _idle_until(stop, done)
+    worker = Worker(_settings(), transport, runner, wait=wait, poll_seconds=0.01)
+    t = _start(worker, stop)
+    t.join(TIMEOUT)
+    assert not t.is_alive()
+    assert delays == [1]
+    assert runner.handled == ["r-1"]
+    assert worker.fatal is None
+
+
+def test_all_claim_loops_dying_is_fatal() -> None:
+    stop = threading.Event()
+    worker = Worker(
+        _settings(max_parallel=2),
+        FakeTransport(),
+        FakeRunner(),
+        wait=_no_wait,
+        poll_seconds=0.01,
+    )
+
+    def crash(_stop: threading.Event) -> None:
+        raise RuntimeError("bug")
+
+    worker._claim_loop = crash  # type: ignore[method-assign]
+    t = _start(worker, stop)
+    t.join(TIMEOUT)
+    assert not t.is_alive()
+    assert worker.fatal == "claim_loops_died"
+    assert stop.is_set()

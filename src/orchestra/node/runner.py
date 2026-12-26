@@ -6,22 +6,40 @@ Mapping, in order:
    ``fail("runtime_error:<ExceptionClass>")``;
 2. interrupted with the cap passed → ``fail("request_budget_exceeded", usage)``;
 3. gate pending ``action_approval`` → ``request_action_approval(step,
-   session_ref)`` (N5);
-4. gate pending ``escalate`` → ``escalate(session_ref)``;
+   session_ref, usage)`` (N5); one without a step index breaks the gate
+   contract → ``fail("gate_contract")``;
+4. gate pending ``escalate`` → ``escalate(session_ref, usage)``;
 5. outcome ``error`` → ``fail("runtime_error:<code>[; denied:...]", usage)``;
 6. other interruption → ``fail("lease_lost" | "interrupted", usage)``;
-7. ``done``: plan profile → ``attach_plan`` (or ``fail("no_plan_returned")``);
+7. ``done``: plan profile → ``attach_plan(steps, risk_notes, usage)`` after
+   node-side validation (duplicates dropped; an empty target or unknown
+   category → ``fail("invalid_plan")``; no plan → ``fail("no_plan_returned")``);
    change → worktree ``finish`` then ``complete`` with ``delivered_ref`` and the
    diffstat at the end of the body, or without a ref on an empty diff (N9);
    read → ``complete``.
 
+Every run's usage reaches the hub with whichever call ends it (N8).
+
+A report the hub refuses while the request is still ours (see
+``reporting.py``: e.g. ``duplicate_plan_step``, a 422) is followed by
+``fail("report_refused:<code>", usage)``, so the request never waits for the
+reaper. A stale claim (the request moved on) or an unreachable hub stops
+reporting.
+
 Worktrees (change profile only; read and plan runs use the service folder,
-read-only): kept when the hub did not confirm the outcome (409, unreachable),
-after a delivery (removed at review or by the TTL sweep, spec §11), after a
-delivery error and after an action-approval request (the approved run resumes
-in the same directory so the session still fits). Removed only when the hub
-accepted a failure or an escalation (the plan run and the change after it
-start afresh).
+read-only):
+
+- kept after an action-approval request (the approved run resumes in the
+  same directory, found with ``Worktrees.find``; if it is gone, the resumed
+  claim fails with ``resume_worktree_missing``);
+- kept after a delivery (removed at review or by the TTL sweep, spec §11) and
+  after a delivery error;
+- kept whenever the hub did not accept the final call (stale, unreachable:
+  Review Focus 5);
+- discarded (worktree **and** branch ``orchestra/<id>``) when the hub accepted
+  an escalation or a failure of a run with no delivery: the request may come
+  back under the same id (plan run, then a change run that creates the
+  branch again).
 
 While the runtime runs, a :class:`LeaseKeeper` beats the request lease every
 ``HEARTBEAT_SECONDS``; ``on_usage`` returns False (interrupt) once the cap is
@@ -54,15 +72,16 @@ from src.orchestra.node.ports import (
     Worktrees,
 )
 from src.orchestra.node.prompt import RESUME_PROMPT, build_prompt
+from src.orchestra.node.reporting import (
+    InvalidPlan,
+    clean_plan,
+    failure_reason,
+    refusal_code,
+)
 
-MAX_ERROR_LENGTH = 200  # the hub's FailIn.error limit
 
-
-def failure_reason(head: str, denials: list[tuple[str, str]]) -> str:
-    """`head` plus the gate's denials, cut to the hub's limit."""
-    if denials:
-        head += "; denied:" + ",".join(f"{tool}:{why}" for tool, why in denials)
-    return head[:MAX_ERROR_LENGTH]
+class _ResumeWorktreeMissing(Exception):  # noqa: N818
+    pass
 
 
 class _RunWatch:
@@ -129,6 +148,9 @@ class Runner:
         )
         try:
             cwd = self._workdir(claim)
+        except _ResumeWorktreeMissing:
+            self._fail(claim, None, "resume_worktree_missing", None)
+            return
         except Exception as exc:
             self._fail(claim, None, f"worktree_error:{type(exc).__name__}", None)
             return
@@ -173,8 +195,9 @@ class Runner:
             return service_path
         if claim.resume_session_ref is not None:
             found = self._worktrees.find(service_path, claim.request_id)
-            if found is not None:
-                return found
+            if found is None:  # never resume the old session in a new cwd
+                raise _ResumeWorktreeMissing
+            return found
         return self._worktrees.create(service_path, claim.request_id)
 
     def _remember(self, claim: Claim, session_ref: str) -> None:
@@ -199,80 +222,118 @@ class Runner:
         lease_lost: bool,
         result: RunResult,
     ) -> None:
-        rid = claim.request_id
+        rid, usage, ref = claim.request_id, result.usage, result.session_ref
         pending = gate.pending()
         if result.outcome == "interrupted" and watch.over_cap:
-            self._fail(claim, worktree, "request_budget_exceeded", result.usage)
+            self._fail(claim, worktree, "request_budget_exceeded", usage)
         elif pending is not None and pending.pending != "none":
-            if not result.session_ref:
-                self._fail(claim, worktree, "no_session_ref", result.usage)
-            elif (
-                pending.pending == "action_approval" and pending.step_index is not None
-            ):
-                step, ref = pending.step_index, result.session_ref
-                self._send(
-                    rid,
-                    "action_approval",
-                    lambda: self._t.request_action_approval(rid, step, ref),
+            step = pending.step_index
+            if not ref:
+                self._fail(claim, worktree, "no_session_ref", usage)
+            elif pending.pending == "escalate":
+                self._report_call(
+                    claim,
+                    worktree,
+                    "escalate",
+                    lambda: self._t.escalate(rid, ref, usage),
+                    usage,
+                    on_ok=lambda: self._discard(claim, worktree),
                 )
-            elif self._send(
-                rid, "escalate", lambda: self._t.escalate(rid, result.session_ref)
-            ):
-                self._drop(worktree)
+            elif step is None:
+                self._fail(claim, worktree, "gate_contract", usage)
+            else:
+                self._report_call(
+                    claim,
+                    worktree,
+                    "action_approval",
+                    lambda: self._t.request_action_approval(rid, step, ref, usage),
+                    usage,
+                )
         elif result.outcome == "error":
-            reason = failure_reason(
-                f"runtime_error:{result.error or 'error'}", gate.denials
-            )
-            self._fail(claim, worktree, reason, result.usage)
+            head = f"runtime_error:{result.error or 'error'}"
+            self._fail(claim, worktree, failure_reason(head, gate.denials), usage)
         elif result.outcome == "interrupted":
             head = "lease_lost" if lease_lost else "interrupted"
-            self._fail(
-                claim, worktree, failure_reason(head, gate.denials), result.usage
-            )
+            self._fail(claim, worktree, failure_reason(head, gate.denials), usage)
         elif claim.profile == "plan":
             self._report_plan(claim, result)
         elif worktree is not None:
             self._deliver(claim, worktree, result)
         else:
-            self._send(
-                rid,
+            self._report_call(
+                claim,
+                None,
                 "complete",
-                lambda: self._t.complete(rid, result.text, result.usage),
+                lambda: self._t.complete(rid, result.text, usage),
+                usage,
             )
 
     def _report_plan(self, claim: Claim, result: RunResult) -> None:
-        rid = claim.request_id
-        plan = result.plan
-        if not plan:
-            self._fail(claim, None, "no_plan_returned", result.usage)
+        rid, usage = claim.request_id, result.usage
+        if not result.plan:
+            self._fail(claim, None, "no_plan_returned", usage)
             return
-        self._send(
-            rid,
+        try:
+            steps = clean_plan(result.plan)
+        except InvalidPlan:
+            self._fail(claim, None, "invalid_plan", usage)
+            return
+        self._report_call(
+            claim,
+            None,
             "attach_plan",
-            lambda: self._t.attach_plan(rid, plan, result.risk_notes),
+            lambda: self._t.attach_plan(rid, steps, result.risk_notes, usage),
+            usage,
         )
 
     def _deliver(self, claim: Claim, worktree: Path, result: RunResult) -> None:
-        rid = claim.request_id
+        rid, usage = claim.request_id, result.usage
         try:
             delivery = self._worktrees.finish(worktree, rid)
         except Exception as exc:
             reason = f"delivery_error:{type(exc).__name__}"
-            self._fail(claim, worktree, reason, result.usage, keep=True)
+            self._fail(claim, worktree, reason, usage, keep=True)
             return
         if delivery is None:  # empty diff: ANSWERED, no ref; finish removed it
-            self._send(
-                rid,
+            self._report_call(
+                claim,
+                None,
                 "complete",
-                lambda: self._t.complete(rid, result.text, result.usage),
+                lambda: self._t.complete(rid, result.text, usage),
+                usage,
             )
             return
         body = f"{result.text}\n\n{delivery.diffstat}"
-        self._send(
-            rid,
+        self._report_call(
+            claim,
+            worktree,
             "complete",
-            lambda: self._t.complete(rid, body, result.usage, delivery.ref),
+            lambda: self._t.complete(rid, body, usage, delivery.ref),
+            usage,
+            keep=True,  # the branch holds delivered work
         )
+
+    def _report_call(
+        self,
+        claim: Claim,
+        worktree: Path | None,
+        call: str,
+        fn: Callable[[], None],
+        usage: Usage,
+        *,
+        on_ok: Callable[[], None] | None = None,
+        keep: bool = False,
+    ) -> None:
+        """Send the run's final report; if the hub refuses it while the
+        request is still ours, fail the request instead (``keep`` keeps the
+        worktree on that failure)."""
+        refused = self._send(claim.request_id, call, fn)
+        if refused is None:
+            if on_ok is not None:
+                on_ok()
+        elif refused:
+            reason = failure_reason(f"report_refused:{refused}")
+            self._fail(claim, worktree, reason, usage, keep=keep)
 
     def _fail(
         self,
@@ -284,33 +345,36 @@ class Runner:
         keep: bool = False,
     ) -> None:
         rid = claim.request_id
-        accepted = self._send(rid, "fail", lambda: self._t.fail(rid, reason, usage))
-        if accepted and not keep:
-            self._drop(worktree)
+        if self._send(rid, "fail", lambda: self._t.fail(rid, reason, usage)) is None:
+            if not keep:
+                self._discard(claim, worktree)
 
-    def _send(self, request_id: str, call: str, fn: Callable[[], None]) -> bool:
-        """The final hub call; False (logged) if the hub did not accept it.
-        A 409 means the request moved on without us (e.g. reaped): stop."""
+    def _send(self, request_id: str, call: str, fn: Callable[[], None]) -> str | None:
+        """None if the hub accepted the call. Otherwise the refusal code when
+        the request is still ours, or "" when nothing more can be reported
+        (stale claim, unreachable hub, bad token). Always logged."""
         try:
             fn()
         except HubError as exc:
+            code = refusal_code(exc)
             logger.warning(
                 "orchestra.node_report_rejected",
                 request_id=request_id,
                 call=call,
                 error=type(exc).__name__,
                 code=getattr(exc, "error", ""),
+                still_ours=code is not None,
             )
-            return False
+            return code or ""
         logger.info("orchestra.node_reported", request_id=request_id, call=call)
-        return True
+        return None
 
-    def _drop(self, worktree: Path | None) -> None:
+    def _discard(self, claim: Claim, worktree: Path | None) -> None:
         if worktree is None:
             return
         try:
-            self._worktrees.remove(worktree)
+            self._worktrees.discard(worktree, claim.request_id)
         except Exception as exc:
             logger.warning(
-                "orchestra.node_worktree_remove_failed", error=type(exc).__name__
+                "orchestra.node_worktree_discard_failed", error=type(exc).__name__
             )

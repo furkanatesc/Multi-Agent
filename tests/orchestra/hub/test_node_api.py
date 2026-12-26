@@ -1039,3 +1039,62 @@ def test_second_pending_ref_does_not_wipe_the_first(
     claimed = _claim(client)
     assert claimed is not None and claimed["request"]["id"] == second
     assert claimed["resume_session_ref"] is None  # fresh session (documented)
+
+
+def _billed_tokens(engine: Engine, service: str) -> int:
+    with engine.connect() as conn:
+        total = conn.execute(
+            text(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) "
+                "FROM orchestra_usage WHERE service = :s"
+            ),
+            {"s": service},
+        ).scalar_one()
+    return int(total)
+
+
+@integration
+def test_plan_approval_and_escalate_bill_reported_usage(
+    hub: Hub, client: TestClient, pg_committing_engine: Engine
+) -> None:
+    """N8 (ruling U1): runs that end in a plan, an action-approval request or
+    an escalation still put their usage on the ledger and the trace."""
+    req = _submit(client, "plan-usage", to="svc-c", kind="change")
+    assert _claim(client) is not None
+    plan = client.post(
+        f"{P}/requests/{req['id']}/plan",
+        headers=N1,
+        json={
+            "steps": [
+                {"category": "edit", "target": "app.py"},
+                {"category": "restart", "target": "systemctl restart svc-c"},
+            ],
+            "risk_notes": "low",
+            "usage": {"input_tokens": 10, "output_tokens": 5, "model": "m"},
+        },
+    )
+    assert plan.status_code == 200, plan.text
+    assert _billed_tokens(pg_committing_engine, "svc-c") == 15
+    _operator_decide(hub, req["id"])
+    assert _claim(client) is not None
+    held = client.post(
+        f"{P}/requests/{req['id']}/action-approval",
+        headers=N1,
+        json={"step_index": 1, "session_ref": "s1", "usage": {"input_tokens": 20}},
+    )
+    assert held.status_code == 200, held.text
+    assert _billed_tokens(pg_committing_engine, "svc-c") == 35
+
+    esc = _submit(client, "esc-usage", to="svc-b", kind="change")
+    assert _claim(client) is not None
+    moved = client.post(
+        f"{P}/requests/{esc['id']}/escalate",
+        headers=N1,
+        json={"session_ref": "s2", "usage": {"output_tokens": 7}},
+    )
+    assert moved.status_code == 200, moved.text
+    assert _billed_tokens(pg_committing_engine, "svc-b") == 7
+    with hub.read_only() as uow:
+        events = {e.type: e for e in uow.trace.list(esc["id"])}
+    escalated = events["request.escalated"]
+    assert escalated.usage is not None and escalated.usage.output_tokens == 7
