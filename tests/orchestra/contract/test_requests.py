@@ -13,6 +13,7 @@ from src.orchestra.core import ports
 from src.orchestra.core.types import (
     ConcurrentUpdate,
     DuplicateIdempotencyKey,
+    OrchestraError,
     Plan,
     PlanStep,
     Policy,
@@ -259,3 +260,30 @@ def test_versions_remembered_from_list_and_key_lookup(pg_session: Session) -> No
         RequestStatus.RUNNING,
         RequestStatus.PLANNING,
     ]
+
+
+@pytest.mark.integration
+def test_concurrent_submit_replays_pg(pg_committing_engine: Engine) -> None:
+    from src.orchestra.adapters.postgres.requests import PgRequests
+
+    with Session(pg_committing_engine) as s1, Session(pg_committing_engine) as s2:
+        PgRequests(s1).add(make_request())
+        s1.commit()
+        repo2 = PgRequests(s2)
+        with pytest.raises(DuplicateIdempotencyKey):
+            repo2.add(make_request(id="req-2"))
+        # the savepoint keeps the outer transaction usable for the replay read
+        found = repo2.by_idempotency_key("svc-a", "key-1")
+        assert found is not None and found.id == "req-1"
+
+
+@pytest.mark.integration
+def test_add_reply_unknown_request_pg(pg_session: Session) -> None:
+    from src.orchestra.adapters.postgres.requests import PgRequests
+
+    repo = PgRequests(pg_session)
+    reply = Reply(request_id="nope", body="x", usage=Usage(), created_at=T0)
+    with pytest.raises(OrchestraError) as exc:
+        repo.add_reply(reply)
+    assert str(exc.value) == "unknown_request"
+    assert repo.list() == []  # session still usable

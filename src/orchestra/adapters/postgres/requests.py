@@ -28,6 +28,8 @@ from src.orchestra.adapters.postgres._mapping import (
 from src.orchestra.adapters.postgres.models import ReplyRow, RequestRow
 from src.orchestra.core.types import (
     ConcurrentUpdate,
+    DuplicateIdempotencyKey,
+    OrchestraError,
     Plan,
     PlanStep,
     Policy,
@@ -43,6 +45,20 @@ from src.orchestra.core.types import (
 _REQ = cast(Table, RequestRow.__table__)
 _REPLY = cast(Table, ReplyRow.__table__)
 CONCURRENT_UPDATE = "concurrent_update"
+UNIQUE_VIOLATION = "23505"
+FOREIGN_KEY_VIOLATION = "23503"
+IDEM_INDEX = "uq_orchestra_requests_idem"
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    return cast("str | None", getattr(exc.orig, "sqlstate", None))
+
+
+def _constraint(exc: IntegrityError) -> str | None:
+    diag = getattr(exc.orig, "diag", None)
+    return cast("str | None", getattr(diag, "constraint_name", None))
+
+
 # Set once by `add`; `update` never rewrites them. `body` is here too: no core
 # path changes it, and keeping it out of UPDATE parameters keeps it out of any
 # DB error text.
@@ -190,6 +206,8 @@ class PgRequests:
             with self._s.begin_nested():  # keeps the session usable on conflict
                 self._s.execute(insert(_REQ).values(**values))
         except IntegrityError as exc:
+            if _sqlstate(exc) == UNIQUE_VIOLATION and _constraint(exc) == IDEM_INDEX:
+                raise DuplicateIdempotencyKey(req.idempotency_key) from exc
             raise ValueError(f"duplicate request: {req.id}") from exc
         self._seen[req.id] = 1
 
@@ -234,7 +252,12 @@ class PgRequests:
             with self._s.begin_nested():  # keeps the session usable on conflict
                 self._s.execute(insert(_REPLY).values(**reply_to_values(reply)))
         except IntegrityError as exc:
-            raise ValueError(f"duplicate reply: {reply.request_id}") from exc
+            state = _sqlstate(exc)
+            if state == FOREIGN_KEY_VIOLATION:
+                raise OrchestraError("unknown_request") from exc
+            if state == UNIQUE_VIOLATION:
+                raise ValueError(f"duplicate reply: {reply.request_id}") from exc
+            raise
 
     def get_reply(self, id: RequestId) -> Reply | None:  # noqa: A002
         row = (

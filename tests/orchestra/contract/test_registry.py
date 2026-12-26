@@ -54,3 +54,13 @@ def test_registry_upsert_replaces_and_roundtrips_all_fields(
     reg.upsert(full)
     assert reg.get("s") == full
     assert reg.list() == [full]
+
+
+def test_node_capabilities_roundtrip(adapters: Adapters) -> None:
+    reg = adapters.registry
+    node = Node(name="n1", os="linux", capabilities=("claude-code", "shell"))
+    reg.upsert_node(node)
+    assert reg.get_node("n1") == node
+    reg.upsert_node(Node(name="n1", os="linux"))
+    got = reg.get_node("n1")
+    assert got is not None and got.capabilities == ()

@@ -7,9 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from src.orchestra.core.types import BillingMode, MemoryScope, Policy, Usage
+from src.orchestra.core.types import (
+    BillingMode,
+    MemoryScope,
+    Policy,
+    StepCategory,
+    Usage,
+)
 from src.orchestra.core.usage import Budget
-from src.orchestra.hub.config import ConfigError, load_config, to_domain
+from src.orchestra.hub.config import ConfigError, HubConfigView, load_config, to_domain
 from src.orchestra.hub.settings import HubSettings
 
 REPO = Path(__file__).resolve().parents[3]
@@ -245,3 +251,70 @@ def test_example_documents_no_anchors() -> None:
     assert "anchors/aliases/merge keys are not supported" in EXAMPLE.read_text(
         encoding="utf-8"
     )
+
+
+HEX = "a" * 64
+
+
+def test_bad_token_sha256_names_the_node(tmp_path: Path) -> None:
+    for bad in ("abc", "A" * 64, "g" * 64):
+        text = VALID.replace(
+            "  - name: node-1\n    os: linux\n",
+            f'  - name: node-1\n    os: linux\n    token_sha256: "{bad}"\n',
+        )
+        msg = _bad(tmp_path, text)
+        assert "token_sha256" in msg and "nodes.0" in msg
+
+
+def test_unknown_action_category_raises(tmp_path: Path) -> None:
+    text = VALID.replace(
+        "    tags: [core]\n",
+        '    tags: [core]\n    action_commands:\n      reboot: ["x"]\n',
+    )
+    assert "reboot" in _bad(tmp_path, text)
+
+
+def test_command_config_and_view(tmp_path: Path) -> None:
+    text = VALID.replace(
+        "  - name: node-1\n    os: linux\n",
+        f"  - name: node-1\n    os: linux\n    token_sha256: {HEX}\n",
+    ).replace(
+        "    tags: [core]\n",
+        "    tags: [core]\n"
+        '    read_commands: ["git log*"]\n'
+        "    action_commands:\n"
+        '      restart: ["Restart-Service *"]\n'
+        '    automatic_actions: ["git status"]\n',
+    )
+    cfg = load_config(_write(tmp_path, text))
+    view = HubConfigView(cfg)
+    cmds = view.service_commands("svc-a")
+    assert cmds.read == ("git log*",)
+    assert cmds.actions == {StepCategory.RESTART: ("Restart-Service *",)}
+    assert cmds.automatic == ("git status",)
+    empty = view.service_commands("svc-b")
+    assert empty.read == () and dict(empty.actions) == {} and empty.automatic == ()
+    assert view.service_commands("nope") == empty
+    assert view.node_token_hash("node-1") == HEX
+    assert view.node_token_hash("node-2") is None
+    assert view.node_token_hash("nope") is None
+
+
+def test_per_request_budgets_round_trip(tmp_path: Path) -> None:
+    text = VALID.replace(
+        "    daily_tokens: 1000\n",
+        "    daily_tokens: 1000\n"
+        "    per_request_tokens: 50\n"
+        "    per_request_usd: 0.5\n",
+    )
+    _, _, budgets, _, _ = to_domain(load_config(_write(tmp_path, text)))
+    assert budgets["svc-a"] == Budget(
+        daily_tokens=1000, per_request_tokens=50, per_request_usd=0.5
+    )
+
+
+def test_example_file_has_command_examples() -> None:
+    cfg = load_config(EXAMPLE)
+    svc = next(s for s in cfg.services if s.read_commands)
+    assert "git status" in svc.read_commands
+    assert svc.action_commands["restart"] == ["Restart-Service *"]

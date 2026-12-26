@@ -54,6 +54,7 @@ def node_to_row(n: Node) -> NodeRow:
         os=n.os,
         billing=str(n.billing),
         last_heartbeat=n.last_heartbeat,
+        capabilities=list(n.capabilities),
         schema_version=1,
     )
 
@@ -64,6 +65,7 @@ def node_from_row(r: NodeRow) -> Node:
         os=r.os,
         billing=BillingMode(r.billing),
         last_heartbeat=utc_or_none(r.last_heartbeat),
+        capabilities=tuple(r.capabilities),
     )
 
 

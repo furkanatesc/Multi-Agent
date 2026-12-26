@@ -24,7 +24,7 @@ class Adapters:
     queue: ports.MessageQueue  # default lease (QUEUE_LEASE)
     make_queue: Callable[[timedelta], ports.MessageQueue]  # custom lease
     memory: MemoryStore  # dim 384
-    sessions: ports.AgentSessionStore | None  # None until the backend has one
+    sessions: ports.AgentSessionStore
 
 
 def _memory() -> Adapters:
@@ -45,6 +45,7 @@ def _memory() -> Adapters:
 
 
 def _postgres(session: Session) -> Adapters:
+    from src.orchestra.adapters.postgres.agent_sessions import PgAgentSessions
     from src.orchestra.adapters.postgres.approvals import PgApprovals
     from src.orchestra.adapters.postgres.knowledge import PgKnowledge
     from src.orchestra.adapters.postgres.memory_store import PgMemoryStore
@@ -64,7 +65,7 @@ def _postgres(session: Session) -> Adapters:
         queue=PgQueue(session),
         make_queue=lambda lease: PgQueue(session, lease=lease),
         memory=PgMemoryStore(session),
-        sessions=None,  # Task 2 adds PgAgentSessions
+        sessions=PgAgentSessions(session),
     )
 
 

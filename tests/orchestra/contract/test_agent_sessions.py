@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 
 from src.orchestra.core import ports
-from src.orchestra.core.types import AgentSession, AgentSessionState
+from src.orchestra.core.types import AgentSession, AgentSessionState, Node, Service
 from tests.orchestra import T0
 from tests.orchestra.contract.conftest import Adapters
 
@@ -29,8 +29,11 @@ def _session(service: str = "svc", node: str = "n1", **kw: object) -> AgentSessi
 
 @pytest.fixture
 def store(adapters: Adapters) -> ports.AgentSessionStore:
-    if adapters.sessions is None:
-        pytest.skip("no AgentSessionStore adapter for this backend yet")
+    # Persistent backends enforce service -> orchestra_services (FK).
+    for node in ("n1", "n2"):
+        adapters.registry.upsert_node(Node(name=node, os="linux"))
+    for name, node in (("svc", "n1"), ("a", "n1"), ("b", "n2"), ("c", "n1")):
+        adapters.registry.upsert(Service(name=name, node=node, path="/x"))
     return adapters.sessions
 
 

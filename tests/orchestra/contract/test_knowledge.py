@@ -7,7 +7,12 @@ from dataclasses import replace
 import pytest
 
 from src.orchestra.core import ports
-from src.orchestra.core.types import Contract, ContractStatus, DecisionRecord
+from src.orchestra.core.types import (
+    ConcurrentUpdate,
+    Contract,
+    ContractStatus,
+    DecisionRecord,
+)
 from tests.orchestra import T0
 from tests.orchestra.contract.conftest import Adapters
 
@@ -69,3 +74,18 @@ def test_contract_roundtrips_collections_and_turkish_text(adapters: Adapters) ->
     d = DecisionRecord("d1", "şube", "Karar: ğüş", "req-1", T0)
     k.add_decision(d)
     assert k.decisions("şube") == [d]
+
+
+def test_contract_cas(adapters: Adapters) -> None:
+    k = adapters.knowledge
+    k.add_contract(_contract())
+    k.update_contract(_contract(text="v1"), expected_version=0)
+    stored = k.get_contract("c1")
+    assert stored is not None and stored.row_version == 1
+    with pytest.raises(ConcurrentUpdate):
+        k.update_contract(_contract(text="stale"), expected_version=0)
+    again = k.get_contract("c1")
+    assert again is not None and again.text == "v1" and again.row_version == 1
+    k.update_contract(_contract(text="v2"), expected_version=1)
+    final = k.get_contract("c1")
+    assert final is not None and final.text == "v2" and final.row_version == 2
