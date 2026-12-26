@@ -27,8 +27,8 @@ def components(settings: NodeSettings) -> Components:
     """The runtime factory, worktrees and gate factory for `settings`.
 
     The gate factory is ``src.orchestra.node.gate.make_gate``; this stays a
-    placeholder until git worktrees (Task 6) and the CLI/SDK runtimes (Task 8)
-    exist, and the node refuses to start without them."""
+    placeholder until the CLI/SDK runtimes (Task 8) exist, and the node refuses
+    to start without them. Worktrees are ``GitWorktrees(settings.WORKTREE_ROOT)``."""
     raise ConfigError(
         f"the {settings.RUNTIME} runtime and worktrees are not available in "
         "this build yet"
@@ -65,7 +65,7 @@ def main() -> int:
         model=settings.MODEL,
         max_turns=settings.MAX_TURNS,
     )
-    worker = Worker(settings, transport, runner)
+    worker = Worker(settings, transport, runner, worktrees=worktrees)
     stop = threading.Event()
     install_stop_handler(stop)
     try:

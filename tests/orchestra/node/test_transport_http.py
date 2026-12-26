@@ -423,6 +423,9 @@ def test_service_speaking_routes() -> None:
         "length": 12,
         "sha256": "a" * 64,
     }
+    t.post_worktree_notice("req-1", "warning")
+    assert rec.requests[-1].url.path.endswith("/worktree-notice")
+    assert _body(rec.requests[-1]) == {"request_id": "req-1", "kind": "warning"}
 
 
 def test_request_id_is_path_quoted() -> None:

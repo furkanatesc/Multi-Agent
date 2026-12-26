@@ -13,6 +13,9 @@
   worker records ``fatal`` and sets the stop event. Should every claim loop
   die anyway (a bug), the worker records ``fatal = "claim_loops_died"`` and
   stops, so the process exits non-zero instead of idling unseen.
+- With ``worktrees`` given, a sweep thread runs ``worktrees.sweep(now)`` at
+  start and then every ``sweep_seconds`` (hourly) and posts each notice to
+  the hub; any failure is logged by class name and never stops the worker.
 - Stopping drains: no loop claims again once ``stop`` is set, and
   ``run_forever`` returns only after every run in progress has reported. A
   claim that arrives while stopping is still run (the node holds its lease).
@@ -23,6 +26,7 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Protocol
 
 from src.core.logging import logger
@@ -34,11 +38,13 @@ from src.orchestra.node.ports import (
     NODE_HEARTBEAT_SECONDS,
     NodeAuthError,
     NodeTransport,
+    Worktrees,
 )
 from src.orchestra.node.settings import NodeSettings
 
 BACKOFF_INITIAL = 1.0
 BACKOFF_MAX = 30.0
+SWEEP_SECONDS = 3600.0
 
 
 class ClaimHandler(Protocol):
@@ -66,6 +72,9 @@ class Worker:
         lease_seconds: float = HEARTBEAT_SECONDS,
         claim_wait: float = CLAIM_WAIT_SECONDS,
         platform: str = sys.platform,
+        worktrees: Worktrees | None = None,
+        sweep_seconds: float = SWEEP_SECONDS,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
         self._t = transport
@@ -76,6 +85,9 @@ class Worker:
         self._lease_seconds = lease_seconds
         self._claim_wait = claim_wait
         self._platform = platform
+        self._worktrees = worktrees
+        self._sweep_every = sweep_seconds
+        self._clock = clock
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self.fatal: str | None = None
@@ -101,6 +113,14 @@ class Worker:
             )
             for i in range(self._settings.MAX_PARALLEL)
         ]
+        sweeper: threading.Thread | None = None
+        if self._worktrees is not None:
+            sweeper = threading.Thread(
+                target=self._sweep_loop,
+                args=(stop, self._worktrees),
+                name="orchestra-sweep",
+                daemon=True,
+            )
         logger.info(
             "orchestra.node_start",
             node=self._settings.NAME,
@@ -110,6 +130,8 @@ class Worker:
         for t in threads:
             t.start()
         heartbeat, loops = threads[0], threads[1:]
+        if sweeper is not None:
+            sweeper.start()
         for t in loops:  # join with a timeout so Ctrl+C reaches the main thread
             while t.is_alive():
                 t.join(self._poll)
@@ -117,6 +139,8 @@ class Worker:
             self._fatal(stop, "claim_loops_died")
         while heartbeat.is_alive():
             heartbeat.join(self._poll)
+        while sweeper is not None and sweeper.is_alive():
+            sweeper.join(self._poll)
         logger.info("orchestra.node_stopped", node=self._settings.NAME)
 
     # -- loops -----------------------------------------------------------------------
@@ -138,6 +162,26 @@ class Worker:
                     "orchestra.node_heartbeat_failed", error=type(exc).__name__
                 )
             if stop.wait(self._beat_every):
+                return
+
+    def _sweep_loop(self, stop: threading.Event, worktrees: Worktrees) -> None:
+        while True:
+            try:
+                for notice in worktrees.sweep(self._clock()):
+                    try:
+                        self._t.post_worktree_notice(notice.request_id, notice.kind)
+                    except NodeAuthError:
+                        self._fatal(stop, "node_unauthorized")
+                        return
+                    except Exception as exc:
+                        logger.warning(
+                            "orchestra.node_worktree_notice_failed",
+                            request_id=notice.request_id,
+                            error=type(exc).__name__,
+                        )
+            except Exception as exc:
+                logger.warning("orchestra.node_sweep_failed", error=type(exc).__name__)
+            if stop.wait(self._sweep_every):
                 return
 
     def _claim_thread(self, stop: threading.Event) -> None:

@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from src.orchestra.core.types import (
     PlanStep,
@@ -263,6 +263,11 @@ class FakeTransport:
         sha256: str,
     ) -> None:
         self._record("post_external")
+
+    def post_worktree_notice(
+        self, request_id: str, kind: Literal["warning", "removed"]
+    ) -> None:
+        self._record("post_worktree_notice", request_id=request_id, kind=kind)
 
 
 class FakeGate:

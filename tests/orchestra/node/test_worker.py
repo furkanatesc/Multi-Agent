@@ -10,7 +10,7 @@ from typing import Any
 
 from src.orchestra.core.types import AgentSessionState
 from src.orchestra.node.models import Claim, SessionReport
-from src.orchestra.node.ports import HubUnavailable, NodeAuthError
+from src.orchestra.node.ports import HubUnavailable, NodeAuthError, WorktreeNotice
 from src.orchestra.node.settings import NodeSettings
 from src.orchestra.node.worker import Worker
 from tests.orchestra.node.fakes import FakeTransport, make_claim
@@ -342,3 +342,65 @@ def test_all_claim_loops_dying_is_fatal() -> None:
     assert not t.is_alive()
     assert worker.fatal == "claim_loops_died"
     assert stop.is_set()
+
+
+class _SweepingWorktrees:
+    """Just the sweep part of the port: scripted notices, optional failure."""
+
+    def __init__(self, batches: list[Any]) -> None:
+        self.batches = batches
+        self.calls = 0
+        self.twice = threading.Event()
+
+    def sweep(self, now: Any) -> list[WorktreeNotice]:
+        self.calls += 1
+        if self.calls >= 2:
+            self.twice.set()
+        batch = self.batches.pop(0) if self.batches else []
+        if isinstance(batch, Exception):
+            raise batch
+        assert now.tzinfo is not None
+        return list(batch)
+
+
+def test_worker_sweeps_worktrees_and_posts_notices_despite_failures() -> None:
+    stop = threading.Event()
+    transport = FakeTransport()
+    transport.on_claim_empty = lambda: stop.wait(0.005)
+    transport.fail_on["post_worktree_notice"] = HubUnavailable("down")
+    sweeping = _SweepingWorktrees(
+        [
+            [WorktreeNotice("req-1", "warning"), WorktreeNotice("req-2", "removed")],
+            RuntimeError("git exploded"),
+            [WorktreeNotice("req-3", "removed")],
+        ]
+    )
+    worker = Worker(
+        _settings(),
+        transport,
+        FakeRunner(),
+        wait=_no_wait,
+        poll_seconds=0.01,
+        worktrees=sweeping,  # type: ignore[arg-type]
+        sweep_seconds=0.01,
+    )
+    t = _start(worker, stop)
+    assert sweeping.twice.wait(TIMEOUT)
+    deadline = threading.Event()
+    while transport.names().count("post_worktree_notice") < 3 and not deadline.wait(
+        0.01
+    ):
+        if sweeping.calls > 50:
+            break
+    stop.set()
+    t.join(TIMEOUT)
+    assert not t.is_alive()
+    posted = [
+        (kw["request_id"], kw["kind"])
+        for n, kw in transport.calls
+        if n == "post_worktree_notice"
+    ]
+    # the first post failing did not stop the second, nor the later sweeps
+    assert posted[:2] == [("req-1", "warning"), ("req-2", "removed")]
+    assert ("req-3", "removed") in posted
+    assert worker.fatal is None

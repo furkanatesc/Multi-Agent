@@ -20,7 +20,7 @@ import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
 import httpx
@@ -550,3 +550,8 @@ class HttpNodeTransport:
                 "sha256": sha256,
             },
         )
+
+    def post_worktree_notice(
+        self, request_id: str, kind: Literal["warning", "removed"]
+    ) -> None:
+        self._call("POST", "/worktree-notice", {"request_id": request_id, "kind": kind})

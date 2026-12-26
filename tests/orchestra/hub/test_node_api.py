@@ -94,7 +94,7 @@ def test_every_node_route_requires_a_node_token(
     hub = make_node_hub(_NO_DB, tmp_path, seed=False)
     router = build_node_router(hub, QueueWaiter("postgresql://u:p@127.0.0.1:1/x"))
     routes = [r for r in router.routes if hasattr(r, "methods")]
-    assert len(routes) == 18
+    assert len(routes) == 19
     for route in routes:
         path = P + route.path  # type: ignore[attr-defined]
         path = path.replace("{req_id}", "req-x").replace("{contract_id}", "c")
@@ -260,6 +260,14 @@ _SCOPE_CASES: list[tuple[str, str, str, dict[str, Any], int, str]] = [
     ),
     ("lease", "post", "/requests/{id}/lease", {}, 404, "unknown_request"),
     (
+        "worktree-notice",
+        "post",
+        "/worktree-notice",
+        {"request_id": "{id}", "kind": "warning"},
+        404,
+        "unknown_request",
+    ),
+    (
         "action-approval",
         "post",
         "/requests/{id}/action-approval",
@@ -406,7 +414,11 @@ def test_node_scope_enforced(
     before = snapshot(pg_committing_engine)
 
     url = P + path.replace("{id}", req_id).replace("{cid}", cid)
-    resp = client.request(method, url, headers=N2, json=payload or None)
+    body = {
+        k: v.replace("{id}", req_id) if isinstance(v, str) else v
+        for k, v in payload.items()
+    }
+    resp = client.request(method, url, headers=N2, json=body or None)
 
     assert resp.status_code == status, resp.text
     if error:
@@ -862,6 +874,40 @@ def test_external_event_has_no_body(
     }
     assert stored["length"] == len(body) and stored["direction"] == "out"
     assert subjects == ["svc-a"]
+
+
+@integration
+@pytest.mark.parametrize("kind", ["warning", "removed"])
+def test_worktree_notice_is_traced_without_body(
+    client: TestClient, pg_committing_engine: Engine, kind: str
+) -> None:
+    req_id = _running_ask(client)
+    resp = client.post(
+        f"{P}/worktree-notice",
+        headers=N1,
+        json={"request_id": req_id, "kind": kind},
+    )
+    assert resp.status_code == 200 and resp.json() == {"ok": True}
+    with pg_committing_engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT payload, subject_ids FROM orchestra_trace WHERE type = :t"),
+            {"t": f"worktree.{kind}"},
+        ).all()
+    assert len(rows) == 1
+    assert rows[0][0] == {"request_id": req_id} and rows[0][1] == [req_id]
+
+
+@integration
+def test_worktree_notice_rejects_unknown_kind_and_extra_fields(
+    client: TestClient,
+) -> None:
+    req_id = _running_ask(client)
+    for payload in (
+        {"request_id": req_id, "kind": "exploded"},
+        {"request_id": req_id, "kind": "removed", "text": "x"},
+    ):
+        resp = client.post(f"{P}/worktree-notice", headers=N1, json=payload)
+        assert resp.status_code == 422
 
 
 @integration

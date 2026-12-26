@@ -94,6 +94,7 @@ from src.orchestra.hub.node_schemas import (
     PlanIn,
     SubmitIn,
     UsageIn,
+    WorktreeNoticeIn,
 )
 from src.orchestra.hub.queue_waiter import POLL_SECONDS, QueueWaiter
 from src.orchestra.hub.schemas import (
@@ -504,6 +505,18 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
             own_service(uow, node, body.service)
             uow.trace.append(
                 "external.message", (body.service,), payload, hub.clock.now()
+            )
+        return OkOut()
+
+    @api.post("/worktree-notice", response_model=OkOut)
+    def worktree_notice(body: WorktreeNoticeIn, node: NodeDep) -> OkOut:
+        with hub.unit_of_work() as uow:
+            own_request(uow, node, body.request_id)
+            uow.trace.append(
+                f"worktree.{body.kind}",
+                (body.request_id,),
+                {"request_id": body.request_id},
+                hub.clock.now(),
             )
         return OkOut()
 

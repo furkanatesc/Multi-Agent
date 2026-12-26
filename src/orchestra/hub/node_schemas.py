@@ -158,6 +158,13 @@ class ExternalIn(_In):
     sha256: str = Field(pattern=_SHA256)
 
 
+class WorktreeNoticeIn(_In):
+    """A node's worktree lifecycle notice for one of its requests."""
+
+    request_id: str = Field(min_length=1, max_length=128)
+    kind: Literal["warning", "removed"]
+
+
 # -- responses --------------------------------------------------------------------
 
 

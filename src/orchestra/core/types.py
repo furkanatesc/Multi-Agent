@@ -17,6 +17,7 @@ MAX_CHAIN_DEPTH = 5
 APPROVAL_TTL = timedelta(hours=24)
 QUEUE_LEASE = timedelta(minutes=10)
 WORKTREE_TTL = timedelta(days=14)
+WORKTREE_WARN_BEFORE = timedelta(days=2)
 
 
 class Policy(enum.StrEnum):

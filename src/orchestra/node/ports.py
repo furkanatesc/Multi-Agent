@@ -186,6 +186,10 @@ class NodeTransport(Protocol):
         sha256: str,
     ) -> None: ...
 
+    def post_worktree_notice(
+        self, request_id: str, kind: Literal["warning", "removed"]
+    ) -> None: ...
+
 
 # -- gate ------------------------------------------------------------------------------
 
