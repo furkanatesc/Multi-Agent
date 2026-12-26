@@ -20,7 +20,13 @@ from src.orchestra.core._request_rules import (
 )
 from src.orchestra.core.knowledge import KnowledgeService
 from src.orchestra.core.lifecycle import transition
-from src.orchestra.core.policy import ActionCheck, check_action, initial_status
+from src.orchestra.core.policy import (
+    PER_ACTION_CATEGORIES,
+    ActionCheck,
+    check_action,
+    initial_status,
+    needs_approval,
+)
 from src.orchestra.core.ports import (
     ApprovalChannel,
     ApprovalStore,
@@ -41,11 +47,13 @@ from src.orchestra.core.types import (
     BillingMode,
     Contract,
     DecisionRecord,
+    DuplicateIdempotencyKey,
     InvalidTransition,
     NodeName,
     OrchestraError,
     Plan,
     PlanStep,
+    Policy,
     Reply,
     Request,
     RequestId,
@@ -60,6 +68,7 @@ from src.orchestra.core.types import (
 from src.orchestra.core.usage import (
     Budget,
     PriceTable,
+    RequestCap,
     check_budget,
     over_budget_status,
 )
@@ -127,14 +136,7 @@ class OrchestrationService:
     ) -> Request:
         existing = self._requests.by_idempotency_key(from_service, idempotency_key)
         if existing is not None:
-            check_replay(
-                existing,
-                from_service=from_service,
-                to_service=to_service,
-                kind=kind,
-                body=body,
-            )
-            return existing
+            return self._replay(existing, from_service, to_service, kind, body)
         target = self._registry.get(to_service)
         if target is None:
             raise UnknownService(to_service)
@@ -175,7 +177,14 @@ class OrchestrationService:
             deadline=now + APPROVAL_TTL,
             reason=reason,
         )
-        self._requests.add(req)
+        try:
+            self._requests.add(req)
+        except DuplicateIdempotencyKey:
+            # lost a race with a concurrent submit of the same key
+            winner = self._requests.by_idempotency_key(from_service, idempotency_key)
+            if winner is None:
+                raise
+            return self._replay(winner, from_service, to_service, kind, body)
         self._emit(
             "request.submitted",
             req,
@@ -192,6 +201,33 @@ class OrchestrationService:
         if status in _ENQUEUED:
             self._queue.enqueue(req.id, target.node)
         return req
+
+    @staticmethod
+    def _replay(
+        existing: Request,
+        from_service: ServiceName,
+        to_service: ServiceName,
+        kind: RequestKind,
+        body: str,
+    ) -> Request:
+        check_replay(
+            existing,
+            from_service=from_service,
+            to_service=to_service,
+            kind=kind,
+            body=body,
+        )
+        return existing
+
+    def request_cap(self, req_id: RequestId) -> RequestCap:
+        """Per-request cap of the target node's billing mode only."""
+        req = self._get(req_id)
+        node_info = self._registry.get_node(self._node_of(req))
+        billing = BillingMode.SUBSCRIPTION if node_info is None else node_info.billing
+        budget = self._budgets.get(req.to_service, Budget())
+        if billing is BillingMode.SUBSCRIPTION:
+            return RequestCap(tokens=budget.per_request_tokens, usd=None)
+        return RequestCap(tokens=None, usd=budget.per_request_usd)
 
     def _over_budget(self, service: ServiceName, node: NodeName) -> bool:
         node_info = self._registry.get_node(node)
@@ -352,13 +388,43 @@ class OrchestrationService:
         )
         return reply
 
-    def fail(self, req_id: RequestId, error: str) -> Request:
+    def fail(
+        self, req_id: RequestId, error: str, usage: Usage | None = None
+    ) -> Request:
+        """Fail a request; partial `usage` is priced, billed and traced."""
         req = self._get(req_id)
         now = self._clock.now()
         moved = transition(req, _S.FAILED, now, reason=error)
+        priced = None if usage is None else self._prices.price(usage)
         self._requests.update(moved)
         release_claim(self._queue, req.id, now)
-        self._emit("request.failed", moved, {"error": error})
+        if priced is not None:
+            self._ledger.record(req.to_service, priced, now)
+        self._emit("request.failed", moved, {"error": error}, usage=priced)
+        return moved
+
+    def escalate_to_plan(self, req_id: RequestId) -> Request:
+        """Send a RUNNING automatic change back through planning and approval.
+
+        The claim is released and the request re-queued on the target's node;
+        the next claim hands it out as a planning run under policy APPROVED.
+        """
+        req = self._get(req_id)
+        if (
+            req.status is not _S.RUNNING
+            or req.policy_snapshot is not Policy.AUTOMATIC
+            or not needs_approval(req.kind)
+        ):
+            raise InvalidTransition(f"{req.status} -> escalate")
+        now = self._clock.now()
+        moved = replace(
+            transition(req, _S.PLANNING, now), policy_snapshot=Policy.APPROVED
+        )
+        node = self._node_of(moved)
+        self._requests.update(moved)
+        release_claim(self._queue, req.id, now)
+        self._queue.enqueue(moved.id, node)
+        self._emit("request.escalated", moved, {"node": node})
         return moved
 
     def heartbeat(self, req_id: RequestId) -> Request:
@@ -419,9 +485,29 @@ class OrchestrationService:
         }
         if check.allowed:
             self._emit("action.allowed", req, payload)
+            self._consume_approval(req, category, check)
         else:
             self._emit("action.denied", req, {**payload, "reason": str(check.reason)})
         return check
+
+    def _consume_approval(
+        self, req: Request, category: StepCategory, check: ActionCheck
+    ) -> None:
+        """A per-action approval authorizes one action only."""
+        index = check.step_index
+        if (
+            index is None
+            or category not in PER_ACTION_CATEGORIES
+            or index not in req.approved_actions
+        ):
+            return
+        moved = replace(
+            req,
+            approved_actions=req.approved_actions - {index},
+            updated_at=self._clock.now(),
+        )
+        self._requests.update(moved)
+        self._emit("action.consumed", moved, {"step_index": index})
 
     # -- contracts and decisions (delegated to KnowledgeService) ----------------
 

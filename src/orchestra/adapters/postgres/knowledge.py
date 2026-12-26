@@ -76,7 +76,8 @@ class PgKnowledge:
         row = self._s.get(ContractRow, id, populate_existing=True)
         return None if row is None else contract_from_row(row)
 
-    def update_contract(self, c: Contract) -> None:
+    def update_contract(self, c: Contract, expected_version: int) -> None:
+        # TODO(P2 Task 2): CAS on a row_version column; ignored until then.
         if self._s.get(ContractRow, c.id) is None:
             raise KeyError(c.id)
         self._s.merge(contract_to_row(c))

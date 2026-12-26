@@ -78,6 +78,13 @@ class MemoryScope(enum.StrEnum):
     EXCLUDE = "exclude"
 
 
+class AgentSessionState(enum.StrEnum):
+    STARTING = "starting"
+    IDLE = "idle"
+    BUSY = "busy"
+    STOPPED = "stopped"
+
+
 class OrchestraError(Exception):
     """Base class for Orchestra errors."""
 
@@ -98,6 +105,10 @@ class ConcurrentUpdate(OrchestraError):  # noqa: N818
     """A stored record changed since it was read (optimistic concurrency)."""
 
 
+class DuplicateIdempotencyKey(OrchestraError):  # noqa: N818
+    """A (from_service, idempotency_key) pair is already stored."""
+
+
 @dataclass(frozen=True)
 class Service:
     name: ServiceName
@@ -116,6 +127,22 @@ class Node:
     os: str
     billing: BillingMode = BillingMode.SUBSCRIPTION
     last_heartbeat: datetime | None = None
+    capabilities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AgentSession:
+    """A node's long-lived agent session for one service."""
+
+    service: ServiceName
+    node: NodeName
+    runtime: str
+    session_ref: str
+    state: AgentSessionState
+    started_at: datetime
+    last_used_at: datetime
+    request_id: RequestId | None = None
+    schema_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -218,6 +245,7 @@ class Contract:
     endorsed_by: frozenset[ServiceName]
     source_request_ids: tuple[RequestId, ...]
     created_at: datetime
+    row_version: int = 0
 
 
 @dataclass(frozen=True)

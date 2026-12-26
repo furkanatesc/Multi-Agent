@@ -47,6 +47,16 @@ class PriceTable:
 class Budget:
     daily_tokens: int | None = None
     daily_usd: float | None = None
+    per_request_tokens: int | None = None
+    per_request_usd: float | None = None
+
+
+@dataclass(frozen=True)
+class RequestCap:
+    """Per-request ceiling of the target node's billing mode (None: unlimited)."""
+
+    tokens: int | None
+    usd: float | None
 
 
 @dataclass(frozen=True)

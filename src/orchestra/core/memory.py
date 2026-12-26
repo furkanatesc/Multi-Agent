@@ -52,6 +52,18 @@ class Redaction:
     counts: Mapping[str, int]
 
 
+@dataclass(frozen=True)
+class PreparedSource:
+    """A redacted, chunked and embedded source, ready for `MemoryService.store`."""
+
+    service: ServiceName
+    kind: MemoryKind
+    source_ref: str
+    chunks: tuple[MemoryChunk, ...]
+    vectors: tuple[tuple[float, ...], ...]
+    redactions: int
+
+
 @runtime_checkable
 class Embedder(Protocol):
     @property
@@ -165,17 +177,18 @@ class MemoryService:
         self._clock = clock
         self._ids = ids
 
-    def ingest(
+    def prepare(
         self, service: ServiceName, kind: MemoryKind, source_ref: str, text: str
-    ) -> int:
+    ) -> PreparedSource | None:
+        """Redact, chunk and embed `text`. Writes nothing and traces nothing,
+        so a caller may run it outside a unit of work. None if excluded."""
         svc = self._require(service)
         if svc.memory is MemoryScope.EXCLUDE:
-            return self._skip(service, kind, source_ref)
+            return None
         now = self._clock.now()
-        base = {"service": service, "kind": str(kind), "source_ref": source_ref}
         redacted = self._redactor.redact(text)
         pieces = chunk_text(redacted.text)
-        chunks = [
+        chunks = tuple(
             MemoryChunk(
                 id=self._ids.new_id("mem"),
                 service=service,
@@ -186,20 +199,47 @@ class MemoryService:
                 created_at=now,
             )
             for i, piece in enumerate(pieces)
-        ]
-        vectors = self._embedder.embed(pieces) if pieces else []
-        self._store.replace_source(service, kind, source_ref, chunks, vectors)
+        )
+        vectors = tuple(self._embedder.embed(pieces)) if pieces else ()
+        return PreparedSource(
+            service=service,
+            kind=kind,
+            source_ref=source_ref,
+            chunks=chunks,
+            vectors=vectors,
+            redactions=sum(redacted.counts.values()),
+        )
+
+    def store(self, prepared: PreparedSource) -> int:
+        """Persist a prepared source, re-checking the service's memory scope
+        (it may have changed since `prepare`)."""
+        service, kind, ref = prepared.service, prepared.kind, prepared.source_ref
+        if self._require(service).memory is MemoryScope.EXCLUDE:
+            return self._skip(service, kind, ref)
+        self._store.replace_source(
+            service, kind, ref, prepared.chunks, prepared.vectors
+        )
         self._trace.append(
             "memory.ingested",
-            (service, source_ref),
+            (service, ref),
             {
-                **base,
-                "chunks": len(chunks),
-                "redactions": sum(redacted.counts.values()),
+                "service": service,
+                "kind": str(kind),
+                "source_ref": ref,
+                "chunks": len(prepared.chunks),
+                "redactions": prepared.redactions,
             },
-            now,
+            self._clock.now(),
         )
-        return len(chunks)
+        return len(prepared.chunks)
+
+    def ingest(
+        self, service: ServiceName, kind: MemoryKind, source_ref: str, text: str
+    ) -> int:
+        prepared = self.prepare(service, kind, source_ref, text)
+        if prepared is None:
+            return self._skip(service, kind, source_ref)
+        return self.store(prepared)
 
     def _skip(self, service: ServiceName, kind: MemoryKind, source_ref: str) -> int:
         self._trace.append(
@@ -221,28 +261,44 @@ class MemoryService:
             raise UnknownService(service)
         return svc
 
-    def ingest_reply(self, req: Request, reply: Reply) -> int:
-        """Stores nothing if either side of the exchange is excluded."""
+    def prepare_reply(self, req: Request, reply: Reply) -> PreparedSource | None:
+        """None if either side of the exchange is excluded."""
         sender = self._require(req.from_service)
         if sender.memory is MemoryScope.EXCLUDE:
-            return self._skip(req.to_service, MemoryKind.REPLY, req.id)
+            return None
         text = f"Q: {req.body}\n\nA: {reply.body}"
-        return self.ingest(req.to_service, MemoryKind.REPLY, req.id, text)
+        return self.prepare(req.to_service, MemoryKind.REPLY, req.id, text)
+
+    def ingest_reply(self, req: Request, reply: Reply) -> int:
+        """Stores nothing if either side of the exchange is excluded."""
+        prepared = self.prepare_reply(req, reply)
+        if prepared is None:
+            return self._skip(req.to_service, MemoryKind.REPLY, req.id)
+        return self.store(prepared)
 
     def ingest_decision(self, d: DecisionRecord, service: ServiceName) -> int:
         return self.ingest(service, MemoryKind.DECISION, d.id, d.text)
 
+    def prepare_contract(self, c: Contract) -> list[PreparedSource]:
+        """One copy per party; empty if any party is excluded."""
+        parties = [self._require(party) for party in c.parties]
+        if any(p.memory is MemoryScope.EXCLUDE for p in parties):
+            return []
+        prepared = (
+            self.prepare(party, MemoryKind.CONTRACT, c.id, c.text)
+            for party in c.parties
+        )
+        return [p for p in prepared if p is not None]
+
     def ingest_contract(self, c: Contract) -> int:
         """One copy per party; stores nothing if any party is excluded (the
         same rule as replies)."""
-        parties = [self._require(party) for party in c.parties]
-        if any(p.memory is MemoryScope.EXCLUDE for p in parties):
+        prepared = self.prepare_contract(c)
+        if not prepared:
             for party in c.parties:
                 self._skip(party, MemoryKind.CONTRACT, c.id)
             return 0
-        return sum(
-            self.ingest(party, MemoryKind.CONTRACT, c.id, c.text) for party in c.parties
-        )
+        return sum(self.store(p) for p in prepared)
 
     def forget_service(self, service: ServiceName) -> int:
         """Purge a service's memory (e.g. when it is switched to exclude)."""

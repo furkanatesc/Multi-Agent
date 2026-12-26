@@ -6,6 +6,7 @@ import hashlib
 import math
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -17,9 +18,12 @@ from src.orchestra.core.memory import (
 )
 from src.orchestra.core.types import (
     QUEUE_LEASE,
+    AgentSession,
     Approval,
+    ConcurrentUpdate,
     Contract,
     DecisionRecord,
+    DuplicateIdempotencyKey,
     Node,
     NodeName,
     Reply,
@@ -89,7 +93,7 @@ class InMemoryRequests:
         if req.id in self._requests:
             raise ValueError(f"duplicate request id: {req.id}")
         if self.by_idempotency_key(req.from_service, req.idempotency_key) is not None:
-            raise ValueError(f"duplicate idempotency key: {req.idempotency_key}")
+            raise DuplicateIdempotencyKey(req.idempotency_key)
         self._requests[req.id] = req
 
     def get(self, id: RequestId) -> Request | None:  # noqa: A002
@@ -226,10 +230,13 @@ class InMemoryKnowledge:
     def get_contract(self, id: str) -> Contract | None:  # noqa: A002
         return self._contracts.get(id)
 
-    def update_contract(self, c: Contract) -> None:
-        if c.id not in self._contracts:
+    def update_contract(self, c: Contract, expected_version: int) -> None:
+        stored = self._contracts.get(c.id)
+        if stored is None:
             raise KeyError(c.id)
-        self._contracts[c.id] = c
+        if stored.row_version != expected_version:
+            raise ConcurrentUpdate(c.id)
+        self._contracts[c.id] = replace(c, row_version=expected_version + 1)
 
     def contracts(self, name: str | None = None) -> list[Contract]:
         return [c for c in self._contracts.values() if name is None or c.name == name]
@@ -252,6 +259,20 @@ class InMemoryUsageLedger:
 
     def total_for_day(self, service: ServiceName, day: date) -> Usage:
         return self._totals.get((service, day), Usage())
+
+
+class InMemoryAgentSessions:
+    def __init__(self) -> None:
+        self._sessions: dict[ServiceName, AgentSession] = {}
+
+    def upsert(self, s: AgentSession) -> None:
+        self._sessions[s.service] = s
+
+    def for_node(self, node: NodeName) -> list[AgentSession]:
+        return [s for s in self._sessions.values() if s.node == node]
+
+    def get(self, service: ServiceName) -> AgentSession | None:
+        return self._sessions.get(service)
 
 
 class HashEmbedder:
@@ -369,5 +390,6 @@ if TYPE_CHECKING:
     _channel: _p.ApprovalChannel = RecordingApprovalChannel()
     _knowledge: _p.KnowledgeRepository = InMemoryKnowledge()
     _ledger: _p.UsageLedger = InMemoryUsageLedger()
+    _sessions: _p.AgentSessionStore = InMemoryAgentSessions()
     _embedder: _m.Embedder = HashEmbedder()
     _memory_store: _m.MemoryStore = InMemoryMemoryStore()

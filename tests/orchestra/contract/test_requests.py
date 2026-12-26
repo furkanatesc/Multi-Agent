@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from src.orchestra.core import ports
 from src.orchestra.core.types import (
     ConcurrentUpdate,
+    DuplicateIdempotencyKey,
     Plan,
     PlanStep,
     Policy,
@@ -58,7 +59,7 @@ def test_requests_reject_duplicate_id_and_key(adapters: Adapters) -> None:
     repo.add(make_request())
     with pytest.raises(ValueError):
         repo.add(make_request(idempotency_key="other"))
-    with pytest.raises(ValueError):
+    with pytest.raises(DuplicateIdempotencyKey):
         repo.add(make_request(id="req-2"))
     # The repository stays usable after a rejected add.
     assert repo.list() == [make_request()]

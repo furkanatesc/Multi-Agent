@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from src.orchestra.core import ports
@@ -39,10 +41,12 @@ def test_knowledge_contracts_and_decisions(adapters: Adapters) -> None:
     assert [c.id for c in k.contracts("api")] == ["c1"]
     assert len(k.contracts()) == 2
     agreed = _contract(status=ContractStatus.AGREED)
-    k.update_contract(agreed)
-    assert k.get_contract("c1") == agreed
+    k.update_contract(agreed, expected_version=0)
+    stored = k.get_contract("c1")
+    assert stored is not None and stored.row_version == 1
+    assert replace(stored, row_version=0) == agreed
     with pytest.raises(KeyError):
-        k.update_contract(_contract("missing"))
+        k.update_contract(_contract("missing"), expected_version=0)
     d1 = DecisionRecord("d1", "scope-a", "x", "src", T0)
     d2 = DecisionRecord("d2", "scope-b", "y", "src", T0)
     k.add_decision(d1)

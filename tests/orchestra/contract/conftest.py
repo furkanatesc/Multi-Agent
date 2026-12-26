@@ -24,6 +24,7 @@ class Adapters:
     queue: ports.MessageQueue  # default lease (QUEUE_LEASE)
     make_queue: Callable[[timedelta], ports.MessageQueue]  # custom lease
     memory: MemoryStore  # dim 384
+    sessions: ports.AgentSessionStore | None  # None until the backend has one
 
 
 def _memory() -> Adapters:
@@ -39,6 +40,7 @@ def _memory() -> Adapters:
         queue=m.InMemoryQueue(),
         make_queue=lambda lease: m.InMemoryQueue(lease=lease),
         memory=m.InMemoryMemoryStore(),
+        sessions=m.InMemoryAgentSessions(),
     )
 
 
@@ -62,6 +64,7 @@ def _postgres(session: Session) -> Adapters:
         queue=PgQueue(session),
         make_queue=lambda lease: PgQueue(session, lease=lease),
         memory=PgMemoryStore(session),
+        sessions=None,  # Task 2 adds PgAgentSessions
     )
 
 
