@@ -224,7 +224,7 @@ class MemoryService:
         service, kind, ref = prepared.service, prepared.kind, prepared.source_ref
         gate = prepared.gate or (service,)
         if any(self._require(g).memory is MemoryScope.EXCLUDE for g in gate):
-            return self._skip(service, kind, ref)
+            return self.skip(service, kind, ref)
         self._store.replace_source(
             service, kind, ref, prepared.chunks, prepared.vectors
         )
@@ -247,10 +247,12 @@ class MemoryService:
     ) -> int:
         prepared = self.prepare(service, kind, source_ref, text)
         if prepared is None:
-            return self._skip(service, kind, source_ref)
+            return self.skip(service, kind, source_ref)
         return self.store(prepared)
 
-    def _skip(self, service: ServiceName, kind: MemoryKind, source_ref: str) -> int:
+    def skip(self, service: ServiceName, kind: MemoryKind, source_ref: str) -> int:
+        """Trace that a source was not stored (excluded); returns 0. Public so
+        a caller that ran `prepare` outside the unit of work can record it."""
         self._trace.append(
             "memory.skipped",
             (service, source_ref),
@@ -288,7 +290,7 @@ class MemoryService:
         """Stores nothing if either side of the exchange is excluded."""
         prepared = self.prepare_reply(req, reply)
         if prepared is None:
-            return self._skip(req.to_service, MemoryKind.REPLY, req.id)
+            return self.skip(req.to_service, MemoryKind.REPLY, req.id)
         return self.store(prepared)
 
     def ingest_decision(self, d: DecisionRecord, service: ServiceName) -> int:
@@ -313,7 +315,7 @@ class MemoryService:
         prepared = self.prepare_contract(c)
         if not prepared:
             for party in c.parties:
-                self._skip(party, MemoryKind.CONTRACT, c.id)
+                self.skip(party, MemoryKind.CONTRACT, c.id)
             return 0
         return sum(self.store(p) for p in prepared)
 

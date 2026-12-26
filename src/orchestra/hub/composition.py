@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from src.core.logging import logger
 from src.orchestra.adapters.embed import FastEmbedEmbedder
 from src.orchestra.adapters.memory import HashEmbedder
+from src.orchestra.adapters.postgres.agent_sessions import PgAgentSessions
 from src.orchestra.adapters.postgres.approvals import PgApprovals
 from src.orchestra.adapters.postgres.knowledge import PgKnowledge
 from src.orchestra.adapters.postgres.memory_store import PgMemoryStore
@@ -66,6 +67,7 @@ from src.orchestra.core.types import (
 from src.orchestra.core.usage import Budget, PriceTable
 from src.orchestra.hub.config import (
     ConfigError,
+    HubConfigView,
     OrchestraConfig,
     load_config,
     to_domain,
@@ -122,6 +124,7 @@ class UnitOfWork:
     # Writes only the operator's policy/memory toggle (PATCH /services), traced.
     registry: PgServiceRegistry
     queries: HubQueries  # read-only lists and dashboard aggregates
+    sessions: PgAgentSessions  # nodes' agent sessions (and resume refs)
 
 
 class Hub:
@@ -140,6 +143,7 @@ class Hub:
         self.engine = engine
         self.settings = settings
         self.config = config
+        self.config_view = HubConfigView(config)
         self.embedder = embedder
         self.clock = clock
         self.nodes: list[Node] = nodes
@@ -241,6 +245,7 @@ class Hub:
             requests=requests,
             registry=registry,
             queries=HubQueries(session),
+            sessions=PgAgentSessions(session),
         )
 
     def sweep(self) -> SweepReport:
