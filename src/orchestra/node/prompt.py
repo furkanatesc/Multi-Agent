@@ -38,8 +38,10 @@ _DO = {
     "plan": (
         "Plan only. Investigate read-only, then call the `submit_plan` tool "
         "(orchestrator server) exactly once with the ordered steps (category "
-        "edit/command/restart/deploy/send, the file path or exact command as "
-        "target, a short detail) and your risk notes. Do not make any change."
+        "edit/command/restart/deploy/send; target: for an edit the "
+        "repo-relative path with forward slashes, e.g. `src/app.py`, for "
+        "anything else the command exactly as you will run it; a short "
+        "detail) and your risk notes. Do not make any change."
     ),
     "change": (
         "Carry out the task in this working directory, which is a fresh git "

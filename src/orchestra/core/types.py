@@ -170,7 +170,9 @@ class Usage:
 
 @dataclass(frozen=True)
 class PlanStep:
-    """`target` is a file path for EDIT, otherwise the exact command text."""
+    """`target` is a POSIX path relative to the service root for EDIT
+    (``src/x.py``), otherwise the whitespace-normalised command text: the
+    form the node gate authorises (the node normalises submitted plans)."""
 
     category: StepCategory
     target: str

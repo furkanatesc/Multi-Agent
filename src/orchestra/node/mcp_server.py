@@ -104,7 +104,9 @@ def build_server(tools: ToolSurface, fastmcp_cls: Any = None) -> Any:
         @tool()
         async def submit_plan(steps: list[dict[str, str]], risk_notes: str) -> str:
             """Submit the plan: steps with category (edit|command|restart|
-            deploy|send), target and detail, plus risk notes."""
+            deploy|send), target (edit: repo-relative path with forward
+            slashes; otherwise the command exactly as you will run it) and
+            detail, plus risk notes."""
             return await anyio.to_thread.run_sync(tools.submit_plan, steps, risk_notes)
 
     return server

@@ -11,7 +11,9 @@ agent's processes could change; only the eight tool calls (never
 ``authorize``, ``complete``, ``fail``, ...) can be relayed.
 
 ``submit_plan`` keeps its own wire contract (R5): validated here, then POSTed
-to ``/plan``, where the gate server validates it again.
+to ``/plan``, where the gate server validates it again and normalises its
+targets against the run's cwd. A 422 from ``/plan`` carries the refusal code
+(``target_outside_service: <i>``, ...), which the tool returns to the agent.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from src.orchestra.node.gate_protocol import (
     RELAY_TIMEOUT_SECONDS,
     is_loopback_ip,
 )
-from src.orchestra.node.tools import PlanSink, submit_plan_to
+from src.orchestra.node.tools import PlanRejected, PlanSink, submit_plan_to
 
 
 def _valid_gate_url(url: str) -> str | None:
@@ -51,6 +53,21 @@ def _valid_gate_url(url: str) -> str | None:
     ):
         return None
     return url.rstrip("/")
+
+
+_MAX_CODE = 100
+
+
+def _refusal_code(resp: httpx.Response) -> str:
+    """The gate server's ``error`` code of a refused plan (bounded)."""
+    try:
+        doc = resp.json()
+    except ValueError:
+        return "plan_refused"
+    code = doc.get("error") if isinstance(doc, dict) else None
+    if not isinstance(code, str) or not code or len(code) > _MAX_CODE:
+        return "plan_refused"
+    return code
 
 
 class RelayTransport:
@@ -119,7 +136,10 @@ class RelayTransport:
                 ],
                 "risk_notes": risk_notes,
             }
-            self._post(GATE_PLAN_PATH, body).raise_for_status()
+            resp = self._post(GATE_PLAN_PATH, body)
+            if resp.status_code == 422:
+                raise PlanRejected(_refusal_code(resp))
+            resp.raise_for_status()
 
         return sink
 

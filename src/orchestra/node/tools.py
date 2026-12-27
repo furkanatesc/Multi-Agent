@@ -43,6 +43,15 @@ def _err(code: str) -> str:
     return f"error: {code}"
 
 
+class PlanRejected(ValueError):  # noqa: N818
+    """A submitted plan the node refuses; ``code`` is the tool error text
+    (e.g. ``target_outside_service: 2``), never step content."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 def _hub_error(exc: HubError) -> str:
     if isinstance(exc, (HubRefused, HubConflict)):
         return _err(exc.error)
@@ -341,7 +350,10 @@ def parse_plan(
 def submit_plan_to(
     sink: PlanSink | None, steps: Sequence[Mapping[str, object]], risk_notes: str
 ) -> str:
-    """``submit_plan`` over `sink` (None: the tool is not available)."""
+    """``submit_plan`` over `sink` (None: the tool is not available). The
+    sink normalises the targets against the run's cwd
+    (``gate.normalize_plan``) and raises :class:`PlanRejected` for a plan
+    the gate could never authorise; that comes back as ``error: <code>``."""
     if sink is None:
         return _err("plan_not_available")
     parsed = parse_plan(steps, risk_notes)
@@ -349,6 +361,8 @@ def submit_plan_to(
         return parsed
     try:
         sink(parsed, risk_notes)
+    except PlanRejected as rejected:
+        return _err(rejected.code)
     except Exception as exc:  # noqa: BLE001 - class name only, never content
         return _err(f"plan_failed_{type(exc).__name__}")
     return f"plan submitted ({len(parsed)} steps)"

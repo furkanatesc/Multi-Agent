@@ -6,7 +6,11 @@ compared with ``hmac.compare_digest``. Endpoints:
 - ``/check``: the PreToolUse hook → ``gate.check`` → ``{allow, reason}``;
   the ``tool_use_id`` of every checked call is remembered so the runtime can
   tell a tool result the gate never saw (a broken hook) and fail closed;
-- ``/plan``: ``submit_plan`` (plan profile only) → the captured plan;
+- ``/plan``: ``submit_plan`` (plan profile only) → validated, its targets
+  normalised against the run's cwd (``gate.normalize_plan``: the form the
+  gate authorises in the change run) and captured; a plan the gate could
+  never authorise is refused 422 with its code (``target_outside_service:
+  <i>``), which the MCP server hands back to the agent;
 - ``/tool``: the stdio MCP server's relay → the run's own
   ``OrchestratorTools`` (sender and parent fixed by the node: ruling R8).
 
@@ -45,9 +49,11 @@ import secrets
 import threading
 from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from src.orchestra.core.types import PlanStep
+from src.orchestra.node.gate import normalize_plan
 from src.orchestra.node.gate_protocol import (
     GATE_CHECK_PATH,
     GATE_KEY_HEADER,
@@ -57,7 +63,7 @@ from src.orchestra.node.gate_protocol import (
     relay_args,
 )
 from src.orchestra.node.ports import GatePort
-from src.orchestra.node.tools import OrchestratorTools, parse_plan
+from src.orchestra.node.tools import OrchestratorTools, PlanRejected, parse_plan
 
 _SOCKET_TIMEOUT = 15.0
 CLOSE_WAIT_SECONDS = 2.0
@@ -83,10 +89,14 @@ class GateServer:
         *,
         plan: bool = False,
         on_pending: Callable[[], None] | None = None,
+        cwd: Path | None = None,
     ) -> None:
+        """`cwd` is the run's working directory; ``/plan`` needs it (without
+        it a plan is refused: fail closed)."""
         self._gate = gate
         self._tools = tools
-        self._plan_enabled = plan
+        self._plan_enabled = plan and cwd is not None
+        self._cwd = cwd
         self._on_pending = on_pending
         self.key = secrets.token_hex(32)
         self._lock = threading.Lock()
@@ -225,6 +235,11 @@ class GateServer:
         parsed = parse_plan(steps, notes)
         if isinstance(parsed, str):
             raise _Reject(422, parsed.removeprefix("error: "))
+        assert self._cwd is not None  # _plan_enabled implies it
+        try:
+            parsed = normalize_plan(parsed, self._cwd)
+        except PlanRejected as rejected:
+            raise _Reject(422, rejected.code) from None
         with self._lock:
             self._plan = (parsed, notes)
         return {"ok": True}

@@ -64,7 +64,7 @@ import os
 import re
 import threading
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
@@ -75,9 +75,10 @@ from src.orchestra.core.commands import (
     matches_any,
     normalize_command,
 )
-from src.orchestra.core.types import Policy, StepCategory
+from src.orchestra.core.types import PlanStep, Policy, StepCategory
 from src.orchestra.node.models import Claim, Profile, ServiceCommands
 from src.orchestra.node.ports import ORCHESTRATOR_TOOLS, GateVerdict, NodeTransport
+from src.orchestra.node.tools import PlanRejected
 
 OUTSIDE_CWD = "outside_cwd"
 PROTECTED_PATH = "protected_path"
@@ -92,6 +93,7 @@ HUB_DENIED = "hub_denied"  # a hub denial that carried no reason
 UNSAFE_COMMAND_CHARS = "unsafe_command_chars"
 GLOB_BRACES = "glob_braces"
 DEVICE_NAME = "device_name"
+TARGET_OUTSIDE_SERVICE = "target_outside_service"
 
 NETWORK_OR_SUBAGENT_TOOLS = frozenset({"WebFetch", "WebSearch", "Task", "Agent"})
 LOCAL_TOOLS = frozenset({"TodoWrite"})
@@ -348,6 +350,54 @@ def _canonical_part(part: str) -> str:
     """Windows treats ``.git.``, ``.GIT`` and ``.git::$INDEX_ALLOCATION`` as
     ``.git``: drop a stream suffix and trailing dots/spaces, fold case."""
     return os.path.normcase(part.split(":", 1)[0].rstrip(" .") or part).lower()
+
+
+# -- plan targets --------------------------------------------------------------------
+
+
+def normalize_plan(steps: Sequence[PlanStep], cwd: Path) -> tuple[PlanStep, ...]:
+    """`steps` with every target in the form the gate sends to ``authorize``.
+
+    The hub matches a plan step by exact ``(category, target)``, so a plan
+    must say what the gate will say in the change run:
+
+    - EDIT: the path resolved with the gate's own containment rules against
+      the planning cwd (the service folder) and written POSIX-relative to it
+      (``src/x.py``); the change run's worktree gives the same relative path.
+      Outside cwd, a UNC/device/``~`` path, a Windows device name, unsafe
+      characters or cwd itself → ``target_outside_service: <i>``; an
+      agent-control file → ``protected_path: <i>``.
+    - every other category: :func:`normalize_command`; a command with
+      characters the gate refuses → ``unsafe_command_chars: <i>``.
+
+    Raises :class:`PlanRejected` (code with the step index, never content).
+    Idempotent on its own output."""
+    root = cwd.resolve(strict=False)
+    out: list[PlanStep] = []
+    for i, step in enumerate(steps):
+        category = StepCategory(step.category)
+        target = _plan_target(category, step.target, root, i)
+        out.append(PlanStep(category, target, step.detail))
+    return tuple(out)
+
+
+def _plan_target(category: StepCategory, raw: str, root: Path, i: int) -> str:
+    if category is not StepCategory.EDIT:
+        if not _safe_command_text(raw):
+            raise PlanRejected(f"{UNSAFE_COMMAND_CHARS}: {i}")
+        return normalize_command(raw)
+    path = raw.strip()
+    if not path or not _safe_command_text(path):
+        raise PlanRejected(f"{TARGET_OUTSIDE_SERVICE}: {i}")
+    try:
+        action = _edit(path, root)
+    except (_BadInput, _Outside, _Refused):
+        raise PlanRejected(f"{TARGET_OUTSIDE_SERVICE}: {i}") from None
+    if isinstance(action, Denied):
+        raise PlanRejected(f"{action.reason}: {i}")
+    if not isinstance(action, Edit):  # pragma: no cover - _edit returns these two
+        raise PlanRejected(f"{TARGET_OUTSIDE_SERVICE}: {i}")
+    return action.rel_path
 
 
 # -- the gate ------------------------------------------------------------------------

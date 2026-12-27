@@ -38,6 +38,7 @@ from typing import Any
 
 from src.orchestra.core.types import PlanStep, Usage
 from src.orchestra.node.cli_stream import final_usage, valid_model, valid_session_ref
+from src.orchestra.node.gate import normalize_plan
 from src.orchestra.node.ports import (
     NodeTransport,
     Outcome,
@@ -154,7 +155,8 @@ class ClaudeSdkRuntime:
         captured: list[tuple[tuple[PlanStep, ...], str]] = []
 
         def sink(steps: tuple[PlanStep, ...], risk_notes: str) -> None:
-            captured.append((steps, risk_notes))
+            # PlanRejected goes back to the agent as ``error: <code>``
+            captured.append((normalize_plan(steps, spec.cwd), risk_notes))
 
         tools = OrchestratorTools(
             self._transport,

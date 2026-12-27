@@ -154,12 +154,12 @@ def test_shutdown_joins_thread() -> None:
 # -- /plan -------------------------------------------------------------------
 
 
-def test_plan_is_captured_only_in_plan_mode() -> None:
+def test_plan_is_captured_only_in_plan_mode(tmp_path: Path) -> None:
     body = {
         "steps": [{"category": "edit", "target": "a.py", "detail": "why"}],
         "risk_notes": "risky",
     }
-    with GateServer(PendingGate(), None, plan=True) as srv:
+    with GateServer(PendingGate(), None, plan=True, cwd=tmp_path) as srv:
         assert post(srv, "/plan", body) == (200, {"ok": True})
         assert srv.plan() == ((PlanStep(StepCategory.EDIT, "a.py", "why"),), "risky")
         bad = {"steps": [{"category": "nuke", "target": "x"}], "risk_notes": ""}
@@ -169,6 +169,58 @@ def test_plan_is_captured_only_in_plan_mode() -> None:
     with GateServer(PendingGate(), None) as srv:
         status, doc = post(srv, "/plan", body)
         assert status == 403 and srv.plan() is None
+    with GateServer(PendingGate(), None, plan=True) as srv:  # no cwd: closed
+        status, doc = post(srv, "/plan", body)
+        assert status == 403 and srv.plan() is None
+
+
+def test_plan_targets_are_normalised_against_cwd(tmp_path: Path) -> None:
+    body = {
+        "steps": [
+            {"category": "edit", "target": str(tmp_path / "src" / "x.py")},
+            {"category": "command", "target": "  pytest   -q\ttests "},
+        ],
+        "risk_notes": "",
+    }
+    with GateServer(PendingGate(), None, plan=True, cwd=tmp_path) as srv:
+        assert post(srv, "/plan", body) == (200, {"ok": True})
+        assert srv.plan() == (
+            (
+                PlanStep(StepCategory.EDIT, "src/x.py", ""),
+                PlanStep(StepCategory.COMMAND, "pytest -q tests", ""),
+            ),
+            "",
+        )
+
+
+@pytest.mark.parametrize(
+    ("step", "code"),
+    [
+        ({"category": "edit", "target": "../other/x.py"}, "target_outside_service: 1"),
+        (
+            {"category": "edit", "target": "\\\\srv\\share\\x"},
+            "target_outside_service: 1",
+        ),
+        ({"category": "edit", "target": "src/NUL.txt"}, "target_outside_service: 1"),
+        ({"category": "edit", "target": "a\x1b.py"}, "target_outside_service: 1"),
+        ({"category": "edit", "target": ".git/hooks/pre-commit"}, "protected_path: 1"),
+        (
+            {"category": "restart", "target": "svc\u200brestart"},
+            "unsafe_command_chars: 1",
+        ),
+    ],
+)
+def test_plan_with_an_unauthorisable_target_is_refused(
+    tmp_path: Path, step: dict[str, str], code: str
+) -> None:
+    ok = {"category": "edit", "target": "a.py"}
+    body = {"steps": [ok, step], "risk_notes": ""}
+    with GateServer(PendingGate(), None, plan=True, cwd=tmp_path) as srv:
+        status, doc = post(srv, "/plan", body)
+        assert (status, doc["error"]) == (422, code)
+        assert srv.plan() is None
+        relay = RelayTools(RelayTransport(srv.url, srv.key), plan=True)
+        assert relay.submit_plan([ok, step], "") == f"error: {code}"
 
 
 # -- /tool and the relay ---------------------------------------------------------
@@ -221,10 +273,10 @@ def test_relay_names_match_orchestrator_tools() -> None:
     assert set(RELAY_TOOL_ARGS) == set(ORCHESTRATOR_TOOL_NAMES) - {"submit_plan"}
 
 
-def test_relay_tools_round_trip() -> None:
+def test_relay_tools_round_trip(tmp_path: Path) -> None:
     t = T()
     with GateServer(
-        PendingGate(), OrchestratorTools(t, "svc-b", "req-1"), plan=True
+        PendingGate(), OrchestratorTools(t, "svc-b", "req-1"), plan=True, cwd=tmp_path
     ) as srv:
         relay = RelayTools(RelayTransport(srv.url, srv.key), plan=True)
         assert relay.plan_enabled

@@ -12,8 +12,11 @@ Mapping, in order:
 5. outcome ``error`` → ``fail("runtime_error:<code>[; denied:...]", usage)``;
 6. other interruption → ``fail("lease_lost" | "interrupted", usage)``;
 7. ``done``: plan profile → ``attach_plan(steps, risk_notes, usage)`` after
-   node-side validation (duplicates dropped; an empty target or unknown
-   category → ``fail("invalid_plan")``; no plan → ``fail("no_plan_returned")``);
+   node-side validation (targets normalised against the service folder with
+   ``gate.normalize_plan``, as ``submit_plan`` already did: a target the gate
+   could never authorise → ``fail("invalid_plan:<code>")``; duplicates
+   dropped; an empty target or unknown category → ``fail("invalid_plan")``;
+   no plan → ``fail("no_plan_returned")``);
    change → worktree ``finish`` then ``complete`` with ``delivered_ref`` and the
    diffstat at the end of the body, or without a ref on an empty diff (N9);
    read → ``complete``.
@@ -57,6 +60,7 @@ from pathlib import Path
 
 from src.core.logging import logger
 from src.orchestra.core.types import AgentSessionState, Usage
+from src.orchestra.node.gate import normalize_plan
 from src.orchestra.node.lease import LeaseKeeper
 from src.orchestra.node.models import Claim, RequestCap, SessionReport
 from src.orchestra.node.ports import (
@@ -78,6 +82,7 @@ from src.orchestra.node.reporting import (
     failure_reason,
     refusal_code,
 )
+from src.orchestra.node.tools import PlanRejected
 
 
 class _ResumeWorktreeMissing(Exception):  # noqa: N818
@@ -284,8 +289,12 @@ class Runner:
             return
         try:
             steps = clean_plan(result.plan)
+            steps = clean_plan(normalize_plan(steps, Path(claim.service.path)))
         except InvalidPlan:
             self._fail(claim, None, "invalid_plan", usage)
+            return
+        except PlanRejected as rejected:
+            self._fail(claim, None, f"invalid_plan:{rejected.code}", usage)
             return
         self._report_call(
             claim,

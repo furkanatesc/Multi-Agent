@@ -484,6 +484,8 @@ def test_prompt_per_profile() -> None:
     assert "submit_plan" not in read
     plan = build_prompt(make_claim(profile="plan"))
     assert "submit_plan" in plan
+    assert "repo-relative path with forward slashes" in plan
+    assert "exactly as you will run it" in plan
     change = build_prompt(make_claim(profile="change", plan=ClaimPlan(PLAN, "careful")))
     assert "app.py" in change and "careful" in change
     assert "submit_plan" not in change
@@ -527,6 +529,30 @@ def test_invalid_plan_fails_node_side(
     assert _reports(transport) == ["fail"]
     assert transport.last("fail")["error"] == "invalid_plan"
     assert transport.last("fail")["usage"] == RUN_USAGE
+
+
+def test_plan_targets_are_normalised_against_the_service_folder(
+    transport: FakeTransport, worktrees: FakeWorktrees
+) -> None:
+    absolute = PlanStep(StepCategory.EDIT, SVC_PATH + "/src/app.py", "abs")
+    relative = PlanStep(StepCategory.EDIT, "./src/app.py", "dup after normalising")
+    spaced = PlanStep(StepCategory.COMMAND, " make   test", "t")
+    rt = ScriptedRuntime([Script(plan=(absolute, relative, spaced))])
+    _runner(transport, rt, worktrees).handle(make_claim(profile="plan"))
+    assert transport.last("attach_plan")["steps"] == (
+        PlanStep(StepCategory.EDIT, "src/app.py", "abs"),
+        PlanStep(StepCategory.COMMAND, "make test", "t"),
+    )
+
+
+def test_plan_target_outside_the_service_fails_node_side(
+    transport: FakeTransport, worktrees: FakeWorktrees
+) -> None:
+    outside = PlanStep(StepCategory.EDIT, "C:/repos/other/app.py", "x")
+    rt = ScriptedRuntime([Script(plan=(EDIT_A, outside), usage=RUN_USAGE)])
+    _runner(transport, rt, worktrees).handle(make_claim(profile="plan"))
+    assert _reports(transport) == ["fail"]
+    assert transport.last("fail")["error"] == "invalid_plan:target_outside_service: 1"
 
 
 @pytest.mark.parametrize(

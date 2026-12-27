@@ -201,6 +201,7 @@ class ClaudeCliRuntime:
             tools,
             plan=spec.profile == "plan",
             on_pending=lambda: events.put(_PENDING),
+            cwd=spec.cwd,
         )
         tmp: Path | None = None
         try:

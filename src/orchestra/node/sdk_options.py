@@ -33,7 +33,9 @@ _DESCRIPTIONS = {
     "record_decision": "Record a lasting decision for a scope.",
     "propose_contract": "Propose a contract between services; the parties endorse it.",
     "submit_plan": "Submit the plan: steps with category (edit|command|restart|"
-    "deploy|send), target and detail, plus risk notes.",
+    "deploy|send), target (edit: repo-relative path with forward slashes; "
+    "otherwise the command exactly as you will run it) and detail, plus risk "
+    "notes.",
 }
 _JSON_TYPES: dict[str, dict[str, Any]] = {
     "str": {"type": "string"},

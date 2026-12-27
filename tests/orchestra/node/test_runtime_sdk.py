@@ -385,6 +385,26 @@ def test_hook_and_plan_through_client(tmp_path: Path) -> None:
     assert res.risk_notes == "r"
 
 
+def test_sdk_plan_targets_are_normalised_or_refused(tmp_path: Path) -> None:
+    edit_abs = {"category": "edit", "target": str(tmp_path / "src" / "a.py")}
+    outside = {"category": "edit", "target": str(tmp_path.parent / "x.py")}
+    spaced = {"category": "command", "target": " make   test "}
+    script = [
+        ("mcp", "submit_plan", {"steps": [edit_abs, outside], "risk_notes": ""}),
+        ("mcp", "submit_plan", {"steps": [edit_abs, spaced], "risk_notes": "r"}),
+        ("msg", ResultMessage()),
+    ]
+    res = runtime(tmp_path, script).run(
+        spec(tmp_path, Gate(), profile="plan"), lambda u: True
+    )
+    texts = [r["content"][0]["text"] for r in Client.instances[0].tool_results]
+    assert texts == ["error: target_outside_service: 1", "plan submitted (2 steps)"]
+    assert res.plan == (
+        PlanStep(StepCategory.EDIT, "src/a.py", ""),
+        PlanStep(StepCategory.COMMAND, "make test", ""),
+    )
+
+
 def test_client_exception_is_an_error_result(tmp_path: Path) -> None:
     class Broken(Client):
         async def query(self, prompt: str) -> None:
