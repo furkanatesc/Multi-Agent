@@ -5,7 +5,10 @@ the ``--settings`` / ``--mcp-config`` JSON files and the ``--help`` probe
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -92,9 +95,12 @@ class RunConfigError(Exception):
         self.code = code
 
 
-def write_run_files(tmp: Path, profile: str, url: str, key: str) -> tuple[Path, Path]:
+def write_run_files(
+    tmp: Path, profile: str, url: str, key: str
+) -> tuple[Path, Path, str]:
     """Write ``settings.json`` (the PreToolUse hook) and ``mcp.json`` (the
-    ``orchestrator`` stdio server) into `tmp`; no secret but the gate key."""
+    ``orchestrator`` stdio server) into `tmp`; no secret but the gate key.
+    Returns both paths and the hook command string."""
     python = sys.executable
     if not python or not Path(python).is_absolute():
         raise RunConfigError("no_python")
@@ -131,7 +137,7 @@ def write_run_files(tmp: Path, profile: str, url: str, key: str) -> tuple[Path, 
     settings_path, mcp_path = tmp / "settings.json", tmp / "mcp.json"
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
     mcp_path.write_text(json.dumps(mcp), encoding="utf-8")
-    return settings_path, mcp_path
+    return settings_path, mcp_path, hook
 
 
 def build_argv(
@@ -168,3 +174,84 @@ def build_argv(
     if spec.resume_session_ref is not None:
         argv += ["--resume", spec.resume_session_ref]
     return argv
+
+
+REQUIRED_FLAGS = ("--setting-sources", "--strict-mcp-config")
+
+
+def missing_flags(flags: CliFlags) -> list[str]:
+    """Required isolation flags the CLI's ``--help`` does not list: without
+    ``--setting-sources`` the service repo's ``.claude`` settings could switch
+    hooks off, without ``--strict-mcp-config`` its ``.mcp.json`` servers would
+    load."""
+    present = {
+        "--setting-sources": flags.setting_sources,
+        "--strict-mcp-config": flags.strict_mcp_config,
+    }
+    return [f for f in REQUIRED_FLAGS if not present[f]]
+
+
+PREFLIGHT_TIMEOUT = 30.0
+
+
+def _git_bash() -> str | None:
+    """Git for Windows' bash, which Claude Code on Windows runs commands with
+    (``CLAUDE_CODE_GIT_BASH_PATH`` or ``<git>\\..\\..\\bin\\bash.exe``)."""
+    configured = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if configured and Path(configured).is_file():
+        return configured
+    git = shutil.which("git")
+    if git:
+        candidate = Path(git).resolve().parent.parent / "bin" / "bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def hook_shells(command: str) -> list[str | list[str]]:
+    """Every shell the hook command may run under: ``/bin/sh -c`` on POSIX;
+    ``cmd /d /s /c`` and (if present) Git Bash on Windows."""
+    if sys.platform != "win32":
+        return [["/bin/sh", "-c", command]]
+    comspec = os.environ.get("COMSPEC") or os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe"
+    )
+    shells: list[str | list[str]] = [f'"{comspec}" /d /s /c "{command}"']
+    bash = _git_bash()
+    if bash:
+        shells.append([bash, "-c", command])
+    return shells
+
+
+def preflight_hook(
+    command: str, env: Mapping[str, str], cwd: str, preflight_id: str
+) -> None:
+    """Run the exact hook command once per shell with a probe the gate server
+    always denies; anything but exit 2 with the ``preflight`` deny (e.g. exit
+    127 for a missing interpreter, which Claude Code would treat as a
+    non-blocking error and run the tool) → ``hook_preflight_failed``."""
+    payload = json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "OrchestraPreflight",
+            "tool_input": {},
+            "tool_use_id": preflight_id,
+        }
+    ).encode("utf-8")
+    for shell in hook_shells(command):
+        try:
+            proc = subprocess.run(
+                shell,
+                input=payload,
+                capture_output=True,
+                env=dict(env),
+                cwd=cwd,
+                timeout=PREFLIGHT_TIMEOUT,
+                check=False,
+            )
+            doc = json.loads(proc.stdout.decode("utf-8"))
+            reason = doc["hookSpecificOutput"]["permissionDecisionReason"]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            raise RunConfigError("hook_preflight_failed") from None
+        if proc.returncode != 2 or reason != "preflight":
+            raise RunConfigError("hook_preflight_failed")

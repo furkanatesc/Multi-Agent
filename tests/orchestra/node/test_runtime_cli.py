@@ -461,7 +461,196 @@ def test_cli_live_read_only(tmp_path: Path) -> None:  # pragma: no cover - live 
         "",
         5,
     )
-    res = ClaudeCliRuntime(settings, T()).run(spec, lambda u: True)
+    rt = ClaudeCliRuntime(settings, T())
+    rt.check_cli()
+    res = rt.run(spec, lambda u: True)
     assert res.outcome == "done"
+    assert "v3" in res.text
     assert (repo / "VERSION").read_text() == "API v3\n"
     assert any(tool == "Edit" or tool == "Write" for tool, _ in gate.denials)
+
+
+# -- fix round 1 ------------------------------------------------------------------
+
+
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFO
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # a zombie of a reaped-by-init process is not "alive" for our purposes
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().split()[2] != "Z"
+    except OSError:
+        return True
+
+
+def test_orphan_holding_stdout_does_not_hang_the_run(env: Env) -> None:
+    env.play([{"orphan": 60}, {"emit": assistant("m1", U1)}, {"emit": result()}])
+    t0 = time.monotonic()
+    res = env.runtime(exit_drain_seconds=0.5).run(env.spec(), collect()[1])
+    elapsed = time.monotonic() - t0
+    assert res.outcome == "done" and res.text == "API v3"
+    assert elapsed < 15
+    pid = env.seen()["orphan_pid"]
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(pid)
+
+
+def test_cli_without_strict_mcp_config_fails_closed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_HELP", "Usage: claude\n  --setting-sources <s>\n")
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "cli_lacks_strict_mcp_config"
+    assert not env.record.exists()
+
+
+@pytest.mark.parametrize(
+    ("help_text", "missing"),
+    [
+        ("  --strict-mcp-config\n", "--setting-sources"),
+        ("  --setting-sources <s>\n", "--strict-mcp-config"),
+    ],
+)
+def test_check_cli_names_the_missing_flag(
+    env: Env, monkeypatch: pytest.MonkeyPatch, help_text: str, missing: str
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_HELP", help_text)
+    with pytest.raises(ConfigError, match=missing):
+        env.runtime().check_cli()
+
+
+def test_check_cli_probe_failure_is_a_config_error(env: Env) -> None:
+    rt = ClaudeCliRuntime(
+        env.settings(), T(), command=[sys.executable, "-c", "raise SystemExit(3)"]
+    )
+    with pytest.raises(ConfigError, match="--help failed"):
+        rt.check_cli()
+
+
+def test_check_cli_passes_and_caches(env: Env) -> None:
+    rt = env.runtime()
+    rt.check_cli()
+    env.play([{"emit": result()}])
+    assert rt.run(env.spec(), collect()[1]).outcome == "done"
+    assert env.helplog.read_text().count("help") == 1
+
+
+@pytest.mark.parametrize("command", ["exit 0", "exit 1", "no-such-interpreter-xyz"])
+def test_hook_preflight_failure_never_fails_open(
+    env: Env, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    from src.orchestra.node import cli_config
+
+    monkeypatch.setattr(cli_config, "hook_command", lambda python, script: command)
+    gate = Gate()
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(gate), collect()[1])
+    assert res.outcome == "error" and res.error == "hook_preflight_failed"
+    assert not env.record.exists()  # claude never started
+    assert gate.calls == []
+
+
+def test_preflight_is_not_a_gate_call(env: Env) -> None:
+    gate = Gate()
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(gate), collect()[1])
+    assert res.outcome == "done"
+    assert gate.calls == [] and gate.pending() is None
+    assert res.unmatched_checks == ()
+
+
+def test_mkdtemp_oserror_is_an_error_result(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.orchestra.node import runtime_cli
+
+    def boom(**kw: object) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runtime_cli.tempfile, "mkdtemp", boom)
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "OSError"
+    assert not env.record.exists()
+
+
+def test_write_files_oserror_cleans_up(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.orchestra.node import runtime_cli
+
+    made: list[str] = []
+    real = runtime_cli.tempfile.mkdtemp
+
+    def mk(**kw: object) -> str:
+        made.append(real(prefix="orchestra-run-"))
+        return made[-1]
+
+    def boom(*a: object, **kw: object) -> object:
+        raise OSError("no space")
+
+    monkeypatch.setattr(runtime_cli.tempfile, "mkdtemp", mk)
+    monkeypatch.setattr(runtime_cli, "write_run_files", boom)
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "OSError"
+    assert made and not Path(made[0]).exists()
+
+
+def test_unmatched_checks_are_reported(env: Env) -> None:
+    """A /check whose tool_use_id never appears in the stream (e.g. an agent
+    shell command calling the gate with the key)."""
+    env.play(
+        [
+            {"hook": {"tool_name": "Read", "tool_input": {}}, "id": "t1"},
+            {
+                "hook": {"tool_name": "Bash", "tool_input": {"command": "x"}},
+                "id": "ghost",
+                "no_result": True,
+            },
+            {"emit": result()},
+        ]
+    )
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "done"
+    assert res.unmatched_checks == ("Bash",)
+
+
+def test_wall_clock_with_result_uses_the_result(env: Env) -> None:
+    env.play([{"emit": result()}, {"orphan": 60}, {"wait": 30}], ignore_signal=True)
+    res = env.runtime(wall_clock_seconds=1.0, grace_seconds=0.5).run(
+        env.spec(), collect()[1]
+    )
+    assert res.outcome == "done" and res.text == "API v3"
+
+
+def test_runner_lists_unmatched_checks_with_denials() -> None:
+    from src.orchestra.node.runner import _denials
+
+    class G(Gate):
+        @property
+        def denials(self) -> list[tuple[str, str]]:
+            return [("Edit", "outside_cwd")]
+
+    res = RunResult("", Usage(), "", "error", None, "", "x", ("Bash",))
+    assert _denials(G(), res) == [("Edit", "outside_cwd"), ("Bash", "unmatched_check")]

@@ -14,6 +14,8 @@ Scenario: ``{"steps": [...]}``, each step one of
   ``"no_result": true``;
 - ``{"wait": seconds}``: wait for an interrupt (CTRL_BREAK / SIGINT); on one,
   print a result line (unless ``"ignore_signal"`` is set) and exit 130;
+- ``{"orphan": seconds}``: start a grandchild that inherits stdout and
+  sleeps, record its pid;
 - ``{"exit": code}``.
 """
 
@@ -154,6 +156,19 @@ def main() -> int:
                     }
                 )
                 return 130
+        elif "orphan" in step:
+            # a grandchild that inherits our stdout and outlives us
+            child = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import time; time.sleep(%d)" % int(step["orphan"]),
+                ],
+                stdout=sys.stdout,
+                stdin=subprocess.DEVNULL,
+            )
+            record["orphan_pid"] = child.pid
+            save()
         elif "exit" in step:
             return int(step["exit"])
     return 0

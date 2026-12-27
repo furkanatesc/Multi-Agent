@@ -268,7 +268,12 @@ class RunSpec:
 @dataclass(frozen=True)
 class RunResult:
     """``error`` is a short code (an exception class name or exit status),
-    never model output or tool input: it reaches the hub's failure reason."""
+    never model output or tool input: it reaches the hub's failure reason.
+
+    ``unmatched_checks`` names the tools of gate checks that matched no tool
+    call of the agent's stream (e.g. a shell command of the agent calling the
+    gate server with the per-run key); the runner lists them with the denials
+    as ``<tool>:unmatched_check``."""
 
     text: str
     usage: Usage
@@ -277,6 +282,7 @@ class RunResult:
     plan: tuple[PlanStep, ...] | None
     risk_notes: str
     error: str = ""
+    unmatched_checks: tuple[str, ...] = ()
 
 
 class AgentRuntime(Protocol):

@@ -103,6 +103,11 @@ class _RunWatch:
         )
 
 
+def _denials(gate: GatePort, result: RunResult) -> list[tuple[str, str]]:
+    """The gate's denials plus the run's unmatched gate checks."""
+    return [*gate.denials, *((t, "unmatched_check") for t in result.unmatched_checks)]
+
+
 class Runner:
     def __init__(
         self,
@@ -251,10 +256,14 @@ class Runner:
                 )
         elif result.outcome == "error":
             head = f"runtime_error:{result.error or 'error'}"
-            self._fail(claim, worktree, failure_reason(head, gate.denials), usage)
+            self._fail(
+                claim, worktree, failure_reason(head, _denials(gate, result)), usage
+            )
         elif result.outcome == "interrupted":
             head = "lease_lost" if lease_lost else "interrupted"
-            self._fail(claim, worktree, failure_reason(head, gate.denials), usage)
+            self._fail(
+                claim, worktree, failure_reason(head, _denials(gate, result)), usage
+            )
         elif claim.profile == "plan":
             self._report_plan(claim, result)
         elif worktree is not None:

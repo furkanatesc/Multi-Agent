@@ -67,6 +67,7 @@ class StreamState:
         self.result: dict[str, Any] | None = None
         self.malformed = 0
         self._tool_results: list[tuple[str, bool]] = []
+        self.tool_ids: set[str] = set()  # tool_use / tool_result ids seen
 
     def feed(self, line: bytes) -> str | None:
         """Parse one line; the event type, or None if it was skipped."""
@@ -109,6 +110,13 @@ class StreamState:
             self._anon += 1
             mid = f"\0anon{self._anon}"
         self._usage[mid] = _int_usage(msg.get("usage"))
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    use_id = block.get("id")
+                    if isinstance(use_id, str) and use_id:
+                        self.tool_ids.add(use_id)
         return True
 
     def _user(self, msg: object) -> None:
@@ -118,6 +126,8 @@ class StreamState:
         for block in content:
             if isinstance(block, dict) and block.get("type") == "tool_result":
                 use_id = block.get("tool_use_id")
+                if isinstance(use_id, str) and use_id:
+                    self.tool_ids.add(use_id)
                 self._tool_results.append(
                     (
                         use_id if isinstance(use_id, str) else "",
