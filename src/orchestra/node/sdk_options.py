@@ -33,7 +33,8 @@ _DESCRIPTIONS = {
     "record_decision": "Record a lasting decision for a scope.",
     "propose_contract": "Propose a contract between services; the parties endorse it.",
     "submit_plan": "Submit the plan: steps with category (edit|command|restart|"
-    "deploy|send), target (edit: repo-relative path with forward slashes; "
+    "deploy|send), target (edit: path relative to the service folder (your "
+    "working directory), forward slashes; "
     "otherwise the command exactly as you will run it) and detail, plus risk "
     "notes.",
 }

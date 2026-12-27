@@ -26,6 +26,7 @@ This file is updated at every **sprint & PR closure**.
 
 - Approved plans no longer deny every planned edit: `submit_plan` (gate server `/plan`, SDK sink, runner backstop; one shared `gate.normalize_plan`) turns EDIT targets into POSIX paths relative to the planning cwd with the gate's own containment rules and normalises command targets; a target outside the service, a UNC/device path or unsafe characters rejects the plan (`error: target_outside_service: <i>`). The prompt and tool descriptions ask for repo-relative paths and commands exactly as run. End-to-end test: real hub router → `HttpNodeTransport` → `Runner` → `make_gate`.
 - A second pending action approval on the same service now resumes too: agent sessions are keyed by `(service, request_id)` (migration `004` edited in place; it was unreleased). A fresh change claim that finds a kept worktree for its request reuses it with a fresh prompt.
+- `GitWorktrees.create` refuses a service that is not its repository's root (`git rev-parse --show-prefix` non-empty → `service_not_repo_root`), before creating anything.
 - Default `ORCHESTRA_NODE_MAX_PARALLEL` is 2, so a same-node `ask` can be answered mid-run.
 - Token caps (per request and daily) count input + output tokens only (`Usage.capped_tokens`); cache tokens are still recorded and shown. USD caps unchanged.
 - `read_commands` must be exact strings (the hub refuses `*`, `?`, `[`): they bypass path containment. The example lists exact commands. Two nodes sharing a `token_sha256` are a `ConfigError`.
@@ -39,6 +40,10 @@ This file is updated at every **sprint & PR closure**.
 - The user-scope MCP server and observe hook need the node token in the interactive user's environment: any session of that user can act as the node. Do not set this up on the hospital PC; a scoped observer token (no claim rights) is planned for P3.
 - The real `mcp` / `claude-agent-sdk` code paths and a live `claude -p` smoke run have not been exercised yet (tests use fakes and the scripted runtime).
 - Rejecting an action approval (R2) rejects the whole request.
+- Change runs need the service `path` to be a git repository root: a service in a subfolder of a repository is refused at worktree creation (`service_not_repo_root`), because the worktree's cwd is the repository root while planning ran in the subfolder. Subfolder services are a P3 follow-on.
+- A hub allow that arrives after the node's 4 s `authorize` budget is discarded (the agent is denied), but it may already have consumed a one-shot action approval; the operator then re-approves.
+- Migration `004_orchestra_node` was edited in place before release: a database already at 004 needs `alembic downgrade 003_orchestra` and then `alembic upgrade head`.
+- NSSM: a later `nssm set … AppEnvironmentExtra` replaces the whole environment list, including the token.
 
 #### Added (Orchestra P1 hub)
 

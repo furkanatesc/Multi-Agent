@@ -305,6 +305,22 @@ def test_git_failure_message_carries_no_stderr(repo: Path, wt: GitWorktrees) -> 
     assert "SECRET" not in str(info.value) and str(repo.name) not in str(info.value)
 
 
+def test_create_refuses_a_service_in_a_repo_subfolder(
+    tmp_path: Path, wt: GitWorktrees
+) -> None:
+    root = _repo(tmp_path / "mono")
+    service = root / "services" / "svc-sub"
+    service.mkdir(parents=True)
+    (service / "x.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "sub")
+    with pytest.raises(WorktreeError, match="service_not_repo_root"):
+        wt.create(service, "req-80")
+    assert not wt._root.exists() or not any(wt._root.iterdir())
+    assert "orchestra/req-80" not in _branches(root)
+    assert wt.create(root, "req-81").is_dir()  # the repo root itself is fine
+
+
 def test_sweep_warns_once_then_removes_keeping_the_branch(
     repo: Path, wt: GitWorktrees
 ) -> None:

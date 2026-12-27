@@ -500,7 +500,7 @@ def test_prompt_per_profile() -> None:
     assert "submit_plan" not in read
     plan = build_prompt(make_claim(profile="plan"))
     assert "submit_plan" in plan
-    assert "repo-relative path with forward slashes" in plan
+    assert "path relative to the service folder" in plan
     assert "exactly as you will run it" in plan
     change = build_prompt(make_claim(profile="change", plan=ClaimPlan(PLAN, "careful")))
     assert "app.py" in change and "careful" in change

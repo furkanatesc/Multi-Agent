@@ -124,7 +124,7 @@ araçlar `not a registered service folder` döner.
 > token'ını (`ORCHESTRA_NODE_TOKEN`) etkileşimli kullanıcının ortamında ister
 > (`setx`). O kullanıcının **her** oturumu ve her kabuk komutu bu token'la node
 > *olarak* davranabilir: istek claim edebilir, rapor gönderebilir. Node
-> çalıştırmalarında bu sorun yoktur (token ajana verilmez, §9.7). Kalıcı çözüm —
+> çalıştırmalarında bu sorun yoktur (token ajana verilmez, §9.8). Kalıcı çözüm —
 > claim hakkı olmayan, yalnız gözlem/araç kapsamlı ayrı bir token — P3'e
 > ertelendi (`docs/03_roadmap.md`). O zamana dek §5/§6'yı yalnız kişisel geliştirme
 > makinesinde kullanın.
@@ -208,7 +208,10 @@ yeniden gönderilir. `memory: exclude` servislerin dokümanları hub'da saklanma
   bunu servisin kayıt defteri anahtarında
   (`HKLM\SYSTEM\CurrentControlSet\Services\OrchestraNode\Parameters`) tutar:
   o anahtarı yalnız yöneticilerin okuyabildiğini doğrulayın ve token'ı başka bir
-  yerde (not, betik, `setx`) saklamayın.
+  yerde (not, betik, `setx`) saklamayın. **Dikkat:** sonradan çalıştırılan bir
+  `nssm set OrchestraNode AppEnvironmentExtra …` listenin **tamamını** değiştirir,
+  token satırı dahil; böyle bir değişiklikten sonra token'ı `nssm edit` ile yeniden
+  ekleyin.
 - **Görev Zamanlayıcı:** "Bilgisayar açıldığında" tetikleyicili, ayrı kullanıcı hesabıyla
   "kullanıcı oturum açmış olsun veya olmasın" çalışan, "başarısız olursa yeniden
   başlat" seçili bir görev; eylem: `python.exe -m src.orchestra.node`, başlangıç
@@ -252,10 +255,20 @@ raporlanınca kapanır; ikinci Ctrl+C anında keser.
    çıktı** token'larını sayar; önbellek (cache) token'ları kaydedilir ve gösterilir
    ama tavana sayılmaz (Claude Code her turda on binlerce önbellekli token'ı yeniden
    okur). USD tavanları tam fiyatlı maliyeti (önbellek dahil) kullanır.
-7. **Token ajana verilmez.** Node token'ı ajanın ortamına geçmez; ajan araçları node'un
+7. **Servis yolu git deposunun kökü olmalı.** `change` çalıştırmaları için
+   `orchestra.yaml`'daki servis `path`'i bir git deposunun **kök** klasörü olmalıdır;
+   depo içindeki bir alt klasör (monorepo servisi) worktree oluştururken
+   `service_not_repo_root` ile reddedilir (alt klasör servisleri P3'e ertelendi).
+8. **Token ajana verilmez.** Node token'ı ajanın ortamına geçmez; ajan araçları node'un
    loopback relay'i üzerinden çalışır. Gate hook'u ve MCP sunucusu mutlak betik yoluyla
    (`python -I`) başlatılır, `PYTHONPATH`'e dayanmaz.
-8. **Bilinen sınırlama — kullanıcı kapsamı.** §5/§6 node token'ını etkileşimli
+9. **Bilinen sınırlama — kullanıcı kapsamı.** §5/§6 node token'ını etkileşimli
    kullanıcının ortamına koyar; hastane PC'sinde yapmayın (ayrıntı §5).
-9. **Loglar.** Node gövde, token, prompt, araç girdisi veya dosya içeriği loglamaz;
+10. **Bilinen sınırlama — geç gelen hub onayı.** `authorize` 4 sn bütçesinden sonra
+   gelen bir hub izni atılır (ajan reddedilir); ama hub o sırada tek seferlik bir
+   aksiyon onayını tüketmiş olabilir. Bu durumda operatör aksiyonu yeniden onaylar.
+11. **Veritabanı — migration 004.** `004_orchestra_node` yayın öncesi yerinde
+   değiştirildi; 004'e zaten yükseltilmiş bir veritabanında önce
+   `alembic downgrade 003_orchestra`, sonra `alembic upgrade head` çalıştırın.
+12. **Loglar.** Node gövde, token, prompt, araç girdisi veya dosya içeriği loglamaz;
    hata günlüklerinde yalnız istisna sınıf adı bulunur.

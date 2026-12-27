@@ -39,7 +39,8 @@ _DO = {
         "Plan only. Investigate read-only, then call the `submit_plan` tool "
         "(orchestrator server) exactly once with the ordered steps (category "
         "edit/command/restart/deploy/send; target: for an edit the "
-        "repo-relative path with forward slashes, e.g. `src/app.py`, for "
+        "path relative to the service folder (your working directory), "
+        "forward slashes, e.g. `src/app.py`, for "
         "anything else the command exactly as you will run it; a short "
         "detail) and your risk notes. Do not make any change."
     ),

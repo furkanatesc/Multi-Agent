@@ -374,6 +374,13 @@ class GitWorktrees:
         if probe.returncode != 0:
             raise WorktreeError("not_a_repository")
         common = Path(self._text(probe))
+        # The worktree's cwd is the repository root, while planning ran in
+        # the service folder: a service in a subfolder would shift every plan
+        # path (``src/x.py`` → ``sub/src/x.py``) or hit a root-level file of
+        # the same name outside the service. Fail closed (P3 follow-on).
+        prefix = self._run("rev-parse", "--show-prefix", cwd=service_path, check=False)
+        if prefix.returncode != 0 or self._text(prefix):
+            raise WorktreeError("service_not_repo_root")
         if self._branch_exists(common, request_id):
             raise WorktreeError("exists")
         path.parent.mkdir(parents=True, exist_ok=True)

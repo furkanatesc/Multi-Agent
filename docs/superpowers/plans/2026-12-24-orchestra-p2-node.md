@@ -546,11 +546,13 @@ Final whole-branch review (binding rulings, applied in one wave):
 - **I2:** default `MAX_PARALLEL = 2` (a same-node `ask` needs a second claim loop).
 - **I3:** token caps (per request and daily) count `Usage.capped_tokens` = input + output; cache tokens are recorded and shown, not capped. USD caps unchanged.
 - **I4:** `read_commands` must be exact strings (the hub config refuses `*`, `?`, `[`): they bypass path containment. `action_commands` / `automatic_actions` keep globs. Two nodes may not share a `token_sha256`.
+- **C1 follow-up:** `GitWorktrees.create` refuses a service path that is not the repository root (`git rev-parse --show-prefix` non-empty → `WorktreeError("service_not_repo_root")`): the change run's cwd is the worktree root, so plan paths of a subfolder service would shift or hit files outside the service. Fail closed; subfolder services are a follow-on.
 - **I5 (deferred, documented):** the user-scope MCP server and observe hook need the node token in the interactive user's environment; documented as a known limitation ("hastane PC'sinde bunu yapmayın"). Follow-on below.
 - Minors: hub `authorize`/check timeout below the hook budget; a lease renewal `retry` is transient; ask/notify keys include `context` and, without a parent, a per-process nonce; the worktree sweep skips links and re-checks before removal; `orchestra.job_unavailable` warning; hook/MCP entry points never configure stdout logging under `python -I`.
 
 ## Follow-on (not in this plan)
 
+- **Subfolder (monorepo) services for change runs:** run the change agent in `<worktree>/<prefix>` (and map plan paths accordingly) instead of refusing `service_not_repo_root`.
 - **Scoped observer token (no claim rights)** for the user-scope MCP server and observe hook (final review I5), so an interactive session no longer holds a token that can act as the node.
 - **P3 Dashboard:**
   - services map (EVA-UI Logic Flow), conversations and trace;
