@@ -10,11 +10,27 @@ created from the service's current ``HEAD``. The service's own working copy
   UTC creation time and the repository's git directory, so ``discard`` can
   still delete the branch after the directory is gone and ``sweep`` can age
   worktrees across restarts. A worktree without a readable stamp ages from its
-  directory's mtime.
+  ``.git`` file's mtime.
 - **Sweep.** Worktrees older than ``WORKTREE_TTL`` are removed (branch kept)
   and reported as ``removed``; those within ``WORKTREE_WARN_BEFORE`` of expiry
   are reported once as ``warning``. The "once" is per process: a set of
   worktree paths already warned; a restart may repeat a warning (harmless).
+- **Trust.** The agent controls the worktree's contents, including its
+  ``.git`` gitfile. So git never discovers a repository from inside a
+  worktree: every call on one passes ``--git-dir=<common>/worktrees/<admin>``
+  and ``--work-tree=<path>``. ``<common>`` comes from the stamp (outside the
+  tree); ``<admin>`` is found by scanning ``<common>/worktrees/*/gitdir`` for
+  the entry that points at this path. Without a stamp the common dir is taken
+  from the worktree's ``.git`` only as a candidate and is used solely if it
+  has such a registered admin entry. ``finish`` first checks that ``HEAD`` is
+  ``refs/heads/orchestra/<id>`` and that the gitfile still points at the admin
+  dir (else ``worktree_tampered``: nothing committed, nothing deleted), and
+  refuses staged gitlinks (``nested_repository``). The child env drops every
+  inherited ``GIT_*`` variable and sets ``GIT_CEILING_DIRECTORIES``;
+  ``core.fsmonitor`` / ``core.untrackedCache`` are forced off, hooks point at
+  the null device, diffs skip external drivers and textconv.
+- **Identity.** ``user.name`` and ``user.email`` each fall back on their own
+  to ``Orchestra Node`` / ``orchestra@localhost`` when unset.
 - **Safety.** Request ids are untrusted: a strict pattern is enforced before
   any git call or path join. A path handed to ``finish``/``remove``/
   ``discard`` must be exactly ``<root>/<service>/<request_id>``, and
@@ -33,6 +49,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -92,26 +109,37 @@ class GitWorktrees:
         *args: str,
         cwd: Path | None = None,
         git_dir: Path | None = None,
+        work_tree: Path | None = None,
         config: tuple[str, ...] = (),
         check: bool = True,
     ) -> subprocess.CompletedProcess[bytes]:
         argv = [
             self._git,
             "-c",
-            f"core.hooksPath={self._root / '.no-hooks'}",
+            f"core.hooksPath={os.devnull}",
             "-c",
             "commit.gpgsign=false",
             "-c",
             "core.quotepath=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
         ]
+        if sys.platform == "win32":
+            argv += ["-c", "core.longpaths=true"]
         for item in config:
             argv += ["-c", item]
         if cwd is not None:
             argv += ["-C", str(cwd)]
         if git_dir is not None:
             argv += ["--git-dir", str(git_dir)]
+        if work_tree is not None:
+            argv += ["--work-tree", str(work_tree)]
         argv += [sub, *args]
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_CEILING_DIRECTORIES"] = str(self._root.resolve())
         try:
             return subprocess.run(
                 argv, check=check, capture_output=True, timeout=GIT_TIMEOUT, env=env
@@ -136,8 +164,36 @@ class GitWorktrees:
     def _text(done: subprocess.CompletedProcess[bytes]) -> str:
         return done.stdout.decode("utf-8", errors="replace").strip()
 
-    def _common_dir(self, path: Path) -> Path | None:
-        """The repository git directory of the worktree at `path`."""
+    @staticmethod
+    def _same(a: Path | str, b: Path | str) -> bool:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
+            os.path.realpath(b)
+        )
+
+    def _admin_for(self, common: Path, path: Path) -> Path | None:
+        """The admin dir under `common` that is registered for `path`; read
+        from the repository, never from the worktree."""
+        admins = common / "worktrees"
+        if not admins.is_dir():
+            return None
+        for admin in admins.iterdir():
+            try:
+                target = (admin / "gitdir").read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if target and self._same(target, path / ".git"):
+                return admin
+        return None
+
+    def _trusted_common(self, path: Path) -> Path | None:
+        """The repository git dir of the worktree at `path`: the stamp's
+        (trusted), else a candidate from the worktree's gitfile that must have
+        `path` registered in it."""
+        _, stamped = self._read_stamp(path)
+        if stamped is not None and stamped.is_dir():
+            return stamped
+        if not (path / ".git").exists():
+            return None
         try:
             done = self._run(
                 "rev-parse",
@@ -149,7 +205,46 @@ class GitWorktrees:
         except WorktreeError:
             return None
         out = self._text(done)
-        return Path(out) if done.returncode == 0 and out else None
+        if done.returncode != 0 or not out:
+            return None
+        candidate = Path(out)
+        return candidate if self._admin_for(candidate, path) is not None else None
+
+    def _wt_run(
+        self,
+        admin: Path,
+        path: Path,
+        sub: str,
+        *args: str,
+        config: tuple[str, ...] = (),
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[bytes]:
+        return self._run(
+            sub, *args, git_dir=admin, work_tree=path, config=config, check=check
+        )
+
+    def _trusted_admin(self, path: Path, request_id: str) -> Path:
+        """The admin dir of `path`, after the tamper checks; raises
+        ``worktree_tampered`` (touching nothing) when the worktree no longer
+        is what ``create`` made."""
+        common = self._trusted_common(path)
+        admin = self._admin_for(common, path) if common is not None else None
+        if common is None or admin is None:
+            raise WorktreeError("worktree_tampered")
+        try:
+            gitfile = (path / ".git").read_text(encoding="utf-8").strip()
+        except OSError:
+            raise WorktreeError("worktree_tampered") from None
+        if not gitfile.startswith("gitdir:") or not self._same(
+            gitfile[len("gitdir:") :].strip(), admin
+        ):
+            raise WorktreeError("worktree_tampered")
+        head = self._wt_run(admin, path, "symbolic-ref", "-q", "HEAD", check=False)
+        if head.returncode != 0 or self._text(head) != (
+            f"refs/heads/{BRANCH_PREFIX}{request_id}"
+        ):
+            raise WorktreeError("worktree_tampered")
+        return admin
 
     def _branch_exists(self, git_dir: Path, request_id: str) -> bool:
         done = self._run(
@@ -247,48 +342,61 @@ class GitWorktrees:
     def finish(self, path: Path, request_id: str) -> Delivery | None:
         _valid_request_id(request_id)
         path = self._checked(path, request_id)
-        self._run("add", "-A", cwd=path)
-        staged = self._run("diff", "--cached", "--quiet", cwd=path, check=False)
-        if staged.returncode == 0:  # nothing to deliver (N9)
+        admin = self._trusted_admin(path, request_id)
+        self._wt_run(admin, path, "add", "-A")
+        raw = self._text(
+            self._wt_run(admin, path, "diff", "--cached", "--raw", "--no-ext-diff")
+        )
+        for line in raw.splitlines():
+            modes = line.lstrip(":").split()[:2]
+            if "160000" in modes:
+                raise WorktreeError("nested_repository")
+        if not raw:  # nothing to deliver (N9)
             self.discard(path, request_id)
             return None
-        if staged.returncode != 1:
-            raise WorktreeError("git_diff_failed")
         config: list[str] = []
         for key, fallback in (
             ("user.name", FALLBACK_NAME),
             ("user.email", FALLBACK_EMAIL),
         ):
-            got = self._run("config", key, cwd=path, check=False)
+            got = self._wt_run(admin, path, "config", key, check=False)
             if got.returncode != 0 or not self._text(got):
                 config.append(f"{key}={fallback}")
-        self._run(
+        self._wt_run(
+            admin,
+            path,
             "commit",
             "--no-verify",
             "-q",
             "-m",
             f"orchestra: {request_id}",
-            cwd=path,
             config=tuple(config),
         )
-        sha = self._text(self._run("rev-parse", "HEAD", cwd=path))
+        sha = self._text(self._wt_run(admin, path, "rev-parse", "HEAD"))
         stat = self._text(
-            self._run("diff", "--stat=200", "--no-color", f"{sha}^", sha, cwd=path)
+            self._wt_run(
+                admin,
+                path,
+                "diff",
+                "--stat=200",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{sha}^",
+                sha,
+            )
         )
         return Delivery(f"{BRANCH_PREFIX}{request_id}@{sha[:7]}", stat)
 
     def remove(self, path: Path) -> None:
         request_id = _valid_request_id(path.name)
         path = self._checked(path, request_id)
-        self._remove_dir(path)
+        self._remove_dir(path, self._trusted_common(path))
 
     def discard(self, path: Path, request_id: str) -> None:
         _valid_request_id(request_id)
         path = self._checked(path, request_id)
-        _, stamped = self._read_stamp(path)
-        common = self._common_dir(path) if path.exists() else None
-        if common is None and stamped is not None and stamped.is_dir():
-            common = stamped
+        common = self._trusted_common(path)
         self._remove_dir(path, common)
         if common is None:
             return
@@ -296,18 +404,31 @@ class GitWorktrees:
         if self._branch_exists(common, request_id):
             self._run("branch", "-D", f"{BRANCH_PREFIX}{request_id}", git_dir=common)
 
-    def _remove_dir(self, path: Path, common: Path | None = None) -> None:
-        """Remove the worktree directory (branch untouched) and its stamp."""
+    def _remove_dir(self, path: Path, common: Path | None) -> None:
+        """Remove the worktree directory (branch untouched) and its stamp.
+        `common` is a trusted repository git dir; never one read from inside
+        the worktree."""
         if path.exists():
-            common = common or self._common_dir(path)
-            if common is None:
-                raise WorktreeError("git_worktree_failed")
-            self._run("worktree", "remove", "--force", str(path), git_dir=common)
-            if path.exists():  # git leaves a husk behind on some failures
-                shutil.rmtree(path, ignore_errors=True)
+            removed = False
+            if common is not None:
+                done = self._run(
+                    "worktree",
+                    "remove",
+                    "--force",
+                    str(path),
+                    git_dir=common,
+                    check=False,
+                )
+                removed = done.returncode == 0 and not path.exists()
+            if not removed and path.exists():
+                shutil.rmtree(path, ignore_errors=True)  # broken gitfile, husks
                 if path.exists():
                     raise WorktreeError("remove_failed")
+            if common is not None:
+                self._run("worktree", "prune", git_dir=common, check=False)
         self._stamp(path).unlink(missing_ok=True)
+        with self._lock:
+            self._warned.discard(str(path.resolve()))
 
     def sweep(self, now: datetime) -> list[WorktreeNotice]:
         notices: list[WorktreeNotice] = []
@@ -316,13 +437,23 @@ class GitWorktrees:
         for service_dir in sorted(self._root.iterdir()):
             if service_dir.name.startswith(".") or not service_dir.is_dir():
                 continue
-            for path in sorted(service_dir.iterdir()):
-                if not path.is_dir() or not (path / ".git").exists():
-                    continue
+            candidates: dict[str, Path] = {}
+            for child in service_dir.iterdir():
+                if child.is_dir() and not child.name.startswith("."):
+                    candidates[child.name] = child
+            stamps = service_dir / STAMP_DIR
+            if stamps.is_dir():
+                for stamp in stamps.iterdir():
+                    candidates.setdefault(stamp.name, service_dir / stamp.name)
+            for name in sorted(candidates):
+                path = candidates[name]
                 try:
-                    request_id = _valid_request_id(path.name)
+                    request_id = _valid_request_id(name)
                 except WorktreeError:
                     continue
+                stamped = self._stamp(path).exists()
+                if not stamped and not (path / ".git").exists():
+                    continue  # not ours
                 notice = self._sweep_one(path, request_id, now)
                 if notice is not None:
                     notices.append(notice)
@@ -333,12 +464,19 @@ class GitWorktrees:
     ) -> WorktreeNotice | None:
         born, _ = self._read_stamp(path)
         if born is None:
-            born = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
-        age = now - born
-        key = str(path)
-        if age >= self._ttl:
             try:
-                self.remove(path)
+                mark = (
+                    self._stamp(path) if self._stamp(path).exists() else path / ".git"
+                )
+                born = datetime.fromtimestamp(mark.stat().st_mtime, tz=UTC)
+            except OSError:
+                return None
+        age = now - born
+        key = str(path.resolve())
+        if age >= self._ttl:
+            existed = path.exists()
+            try:
+                self._remove_dir(path, self._trusted_common(path))
             except WorktreeError as exc:
                 logger.warning(
                     "orchestra.worktree_sweep_remove_failed",
@@ -346,10 +484,8 @@ class GitWorktrees:
                     error=str(exc),
                 )
                 return None
-            with self._lock:
-                self._warned.discard(key)
-            return WorktreeNotice(request_id, "removed")
-        if age >= self._ttl - self._warn_before:
+            return WorktreeNotice(request_id, "removed") if existed else None
+        if age >= self._ttl - self._warn_before and path.exists():
             with self._lock:
                 if key in self._warned:
                     return None

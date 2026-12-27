@@ -345,16 +345,163 @@ def test_a_fresh_instance_still_sweeps_old_worktrees(
     assert again.sweep(far) == [WorktreeNotice("req-21", "removed")]
 
 
-def test_sweep_survives_a_worktree_it_cannot_remove(
+def test_sweep_handles_a_worktree_whose_gitfile_is_gone(
     repo: Path, wt: GitWorktrees
 ) -> None:
     broken = wt.create(repo, "req-22")
     ok = wt.create(repo, "req-23")
-    (broken / ".git").unlink()  # no longer a worktree
+    (broken / ".git").unlink()  # no longer looks like a worktree
     far = datetime.now(UTC) + timedelta(days=30)
     notices = wt.sweep(far)
-    assert WorktreeNotice("req-23", "removed") in notices
-    assert not ok.exists()
+    assert sorted(n.request_id for n in notices) == ["req-22", "req-23"]
+    assert all(n.kind == "removed" for n in notices)
+    assert not broken.exists() and not ok.exists()
+    assert {"orchestra/req-22", "orchestra/req-23"} <= set(_branches(repo))
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_sweep_warns_about_a_worktree_whose_gitfile_is_gone(
+    repo: Path, wt: GitWorktrees
+) -> None:
+    path = wt.create(repo, "req-25")
+    (path / ".git").unlink()
+    born = datetime.now(UTC)
+    at = born + WORKTREE_TTL - WORKTREE_WARN_BEFORE + timedelta(hours=1)
+    assert wt.sweep(at) == [WorktreeNotice("req-25", "warning")]
+
+
+def test_warning_dedupe_is_cleared_on_removal(repo: Path, wt: GitWorktrees) -> None:
+    path = wt.create(repo, "req-26")
+    born = datetime.now(UTC)
+    at = born + WORKTREE_TTL - WORKTREE_WARN_BEFORE + timedelta(hours=1)
+    assert wt.sweep(at) == [WorktreeNotice("req-26", "warning")]
+    wt.remove(path)
+    assert wt._warned == set()
+
+
+def _tamper_setup(repo: Path, wt: GitWorktrees, rid: str) -> tuple[Path, str, str]:
+    path = wt.create(repo, rid)
+    return path, _git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain")
+
+
+def test_gitfile_pointed_at_the_service_repo_is_tampering(
+    repo: Path, wt: GitWorktrees
+) -> None:
+    path, head, status = _tamper_setup(repo, wt, "req-30")
+    index = (repo / ".git" / "index").read_bytes()
+    (path / ".git").unlink()
+    (path / ".git").write_text(f"gitdir: {(repo / '.git').as_posix()}\n")
+    (path / "b.txt").write_text("b", encoding="utf-8")
+    with pytest.raises(WorktreeError, match="worktree_tampered"):
+        wt.finish(path, "req-30")
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert _git(repo, "rev-parse", "main") == head
+    assert _git(repo, "status", "--porcelain") == status
+    assert (repo / ".git" / "index").read_bytes() == index
+    assert path.exists()  # nothing deleted, so the operator can look
+
+
+def test_replaced_gitdir_with_fsmonitor_never_runs_the_command(
+    repo: Path, wt: GitWorktrees, tmp_path: Path
+) -> None:
+    path, head, _ = _tamper_setup(repo, wt, "req-31")
+    (path / ".git").unlink()
+    _git(path, "init", "-q")
+    marker = tmp_path / "PWNED"
+    _git(path, "config", "core.fsmonitor", f"echo x > '{marker.as_posix()}'; false")
+    (path / "b.txt").write_text("b", encoding="utf-8")
+    with pytest.raises(WorktreeError, match="worktree_tampered"):
+        wt.finish(path, "req-31")
+    assert not marker.exists()
+    assert _git(repo, "rev-parse", "main") == head
+
+
+def test_fsmonitor_in_the_service_config_is_disabled(
+    repo: Path, wt: GitWorktrees, tmp_path: Path
+) -> None:
+    marker = tmp_path / "PWNED2"
+    _git(repo, "config", "core.fsmonitor", f"echo x > '{marker.as_posix()}'; false")
+    path = wt.create(repo, "req-32")
+    (path / "b.txt").write_text("b", encoding="utf-8")
+    assert wt.finish(path, "req-32") is not None
+    assert not marker.exists()
+
+
+def test_deleted_gitfile_does_not_reach_an_enclosing_repo(
+    tmp_path: Path,
+) -> None:
+    outer = _repo(tmp_path / "outer")
+    repo = _repo(tmp_path / "svc-in")
+    wt = GitWorktrees(outer / "wtroot")  # the worktree root sits inside a repo
+    path = wt.create(repo, "req-33")
+    (path / ".git").unlink()
+    (path / "b.txt").write_text("b", encoding="utf-8")
+    outer_head = _git(outer, "rev-parse", "HEAD")
+    with pytest.raises(WorktreeError, match="worktree_tampered"):
+        wt.finish(path, "req-33")
+    assert _git(outer, "rev-parse", "HEAD") == outer_head
+    assert _git(outer, "status", "--porcelain", "--untracked-files=no") == ""
+    assert "orchestra/req-33" in _branches(repo)
+
+
+def test_wrong_branch_checked_out_is_tampering(repo: Path, wt: GitWorktrees) -> None:
+    path = wt.create(repo, "req-34")
+    _git(path, "checkout", "-q", "-b", "other")
+    (path / "b.txt").write_text("b", encoding="utf-8")
+    with pytest.raises(WorktreeError, match="worktree_tampered"):
+        wt.finish(path, "req-34")
+    assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "other")
+
+
+def test_discard_never_acts_on_a_repository_named_by_the_gitfile(
+    tmp_path: Path, repo: Path, wt: GitWorktrees
+) -> None:
+    other = _repo(tmp_path / "other")
+    _git(other, "branch", "orchestra/req-35")
+    path = wt.create(repo, "req-35")
+    (path / ".git").unlink()
+    (path / ".git").write_text(f"gitdir: {(other / '.git').as_posix()}\n")
+    wt.discard(path, "req-35")
+    assert "orchestra/req-35" in _branches(other)
+    assert "orchestra/req-35" not in _branches(repo)
+    assert not path.exists()
+
+
+def test_remove_ignores_a_gitfile_pointing_elsewhere(
+    tmp_path: Path, repo: Path, wt: GitWorktrees
+) -> None:
+    other = _repo(tmp_path / "other2")
+    path = wt.create(repo, "req-36")
+    (path / ".git").unlink()
+    (path / ".git").write_text(f"gitdir: {(other / '.git').as_posix()}\n")
+    wt.remove(path)
+    assert not path.exists()
+    assert (other / ".git").is_dir() and "main" in _branches(other)
+    assert "orchestra/req-36" in _branches(repo)
+
+
+def test_a_nested_repository_is_refused(repo: Path, wt: GitWorktrees) -> None:
+    path = wt.create(repo, "req-37")
+    nested = path / "vendor"
+    nested.mkdir()
+    _git(nested, "init", "-q")
+    (nested / "x.txt").write_text("x", encoding="utf-8")
+    _git(nested, "-c", "user.name=a", "-c", "user.email=a@b", "add", "-A")
+    _git(nested, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "n")
+    with pytest.raises(WorktreeError, match="nested_repository"):
+        wt.finish(path, "req-37")
+    assert path.exists()
+    assert _git(repo, "rev-parse", "orchestra/req-37") == _git(
+        repo, "rev-parse", "main"
+    )
+
+
+def test_stampless_worktree_ages_from_its_gitfile(repo: Path, wt: GitWorktrees) -> None:
+    path = wt.create(repo, "req-38")
+    wt._stamp(path).unlink()
+    far = datetime.now(UTC) + timedelta(days=30)
+    assert wt.sweep(far) == [WorktreeNotice("req-38", "removed")]
+    assert not path.exists()
 
 
 def test_env_disables_git_prompts(
