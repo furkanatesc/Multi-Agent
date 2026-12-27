@@ -16,6 +16,8 @@
 - With ``worktrees`` given, a sweep thread runs ``worktrees.sweep(now)`` at
   start and then every ``sweep_seconds`` (hourly) and posts each notice to
   the hub; any failure is logged by class name and never stops the worker.
+- With ``doc_watcher`` given, a thread runs it (scan at start, then every
+  interval); a hub that refuses the token is fatal like for the other loops.
 - Stopping drains: no loop claims again once ``stop`` is set, and
   ``run_forever`` returns only after every run in progress has reported. A
   claim that arrives while stopping is still run (the node holds its lease).
@@ -30,6 +32,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from src.core.logging import logger
+from src.orchestra.node.doc_watch import DocWatcher
 from src.orchestra.node.lease import LeaseKeeper
 from src.orchestra.node.models import Claim, SessionReport
 from src.orchestra.node.ports import (
@@ -74,6 +77,7 @@ class Worker:
         platform: str = sys.platform,
         worktrees: Worktrees | None = None,
         sweep_seconds: float = SWEEP_SECONDS,
+        doc_watcher: DocWatcher | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
@@ -87,6 +91,7 @@ class Worker:
         self._platform = platform
         self._worktrees = worktrees
         self._sweep_every = sweep_seconds
+        self._docs = doc_watcher
         self._clock = clock
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -121,6 +126,14 @@ class Worker:
                 name="orchestra-sweep",
                 daemon=True,
             )
+        doc_thread: threading.Thread | None = None
+        if self._docs is not None:
+            doc_thread = threading.Thread(
+                target=self._docs.run,
+                args=(stop, lambda: self._fatal(stop, "node_unauthorized")),
+                name="orchestra-docs",
+                daemon=True,
+            )
         logger.info(
             "orchestra.node_start",
             node=self._settings.NAME,
@@ -132,6 +145,8 @@ class Worker:
         heartbeat, loops = threads[0], threads[1:]
         if sweeper is not None:
             sweeper.start()
+        if doc_thread is not None:
+            doc_thread.start()
         for t in loops:  # join with a timeout so Ctrl+C reaches the main thread
             while t.is_alive():
                 t.join(self._poll)
@@ -141,6 +156,8 @@ class Worker:
             heartbeat.join(self._poll)
         while sweeper is not None and sweeper.is_alive():
             sweeper.join(self._poll)
+        while doc_thread is not None and doc_thread.is_alive():
+            doc_thread.join(self._poll)
         logger.info("orchestra.node_stopped", node=self._settings.NAME)
 
     # -- loops -----------------------------------------------------------------------

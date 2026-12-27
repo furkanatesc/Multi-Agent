@@ -178,13 +178,15 @@ class RequestView:
 
 @dataclass(frozen=True)
 class ServiceInfo:
-    """``path`` is set only for services on this node."""
+    """``path`` and ``docs`` (the globs of the docs the node posts to the hub)
+    are set only for services on this node."""
 
     name: str
     node: str
     description: str
     policy: Policy
     path: str | None
+    docs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

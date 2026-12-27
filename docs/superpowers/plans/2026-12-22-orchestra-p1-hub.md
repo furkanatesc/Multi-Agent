@@ -400,19 +400,19 @@
 ## Follow-on (not in this plan)
 
 - **P2 Node:** everything already listed in the P0 plan's follow-on, plus:
-  - node-facing endpoints over `NodeTransport` (R5);
-  - a LISTEN consumer for `orchestra_queue`;
-  - memory ingestion triggers (R6);
+  - node-facing endpoints over `NodeTransport` (R5); (done in P2)
+  - a LISTEN consumer for `orchestra_queue`; (done in P2)
+  - memory ingestion triggers (R6); (done in P2)
   - rule: never nest two write units of work in one thread (the second waits on the trace lock until `lock_timeout` 5 s → LockNotAvailable → 409 retry) (final fix wave);
   - Postgres error DETAIL text can still carry values for unmapped DB errors (hide_parameters covers only bound parameters) — before any sensitive column becomes unique/castable, map those errors to a generic message (final re-review minor);
   - `Hub.seed()` runs without the trace lock — fine at startup (insert-missing only); take the write path if seeding ever runs while the hub serves traffic;
-  - ingest vs `forget_service` race: an ingest that started before a memory=exclude purge can insert after it — ingest must re-check the service's memory policy inside the same write unit of work (final review M5);
-  - embedding must run OUTSIDE the write unit of work (embed first, then open the UoW to store), so the global trace lock is never held during model inference (final review M5);
-  - concurrent submit with the same idempotency key: the loser gets a unique violation → map it to the idempotent replay instead of ValueError (final review M5);
-  - PG `add_reply`: tell unique (sqlstate 23505 → duplicate reply) from FK (23503) violations (Task 4 re-review minor; cannot fire today because `complete()` reads the request first);
+  - ingest vs `forget_service` race: an ingest that started before a memory=exclude purge can insert after it — ingest must re-check the service's memory policy inside the same write unit of work (final review M5); (done in P2)
+  - embedding must run OUTSIDE the write unit of work (embed first, then open the UoW to store), so the global trace lock is never held during model inference (final review M5); (done in P2)
+  - concurrent submit with the same idempotency key: the loser gets a unique violation → map it to the idempotent replay instead of ValueError (final review M5); (done in P2)
+  - PG `add_reply`: tell unique (sqlstate 23505 → duplicate reply) from FK (23503) violations (Task 4 re-review minor; cannot fire today because `complete()` reads the request first); (done in P2)
   - P4 scale: replace the global trace advisory lock with an outbox — each trace row stores `pg_current_xact_id()` and the poller delivers only rows whose xid is below `pg_snapshot_xmin(pg_current_snapshot())` (final review I1);
   - TLS for the LAN dashboard, one sweeper per deployment (not per uvicorn worker) — decide with the P3 deployment (final review, declined items);
   - memory search uses an exact cosine scan in P1 (deterministic order; fine at pilot volume). Switch to the HNSW index (`ORDER BY embedding <=> :v LIMIT k` with `hnsw.ef_search`) when the memory table grows past ~50k chunks (P1 Task 5 review M3);
-  - **Required (P1 Task 4 review M6):** contract updates get optimistic concurrency (`version` column and conditional update) before agents can endorse contracts concurrently through the `orchestrator` tools;
-  - the per-request cap (R2).
+  - **Required (P1 Task 4 review M6):** contract updates get optimistic concurrency (`version` column and conditional update) before agents can endorse contracts concurrently through the `orchestrator` tools; (done in P2)
+  - the per-request cap (R2). (done in P2)
 - **P3 Dashboard:** consumes the P1 API (`/overview`, `/requests`, `/stream`, ...).

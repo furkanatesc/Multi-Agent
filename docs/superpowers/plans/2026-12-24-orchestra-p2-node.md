@@ -525,6 +525,20 @@ Required items come from the "Follow-on" sections of `docs/superpowers/plans/202
 - [ ] **Step 4: Run** the full gate with and without the test DB.
 - [ ] **Step 5: Commit** `feat(orchestra): transition hook, doc watcher, node docs`.
 
+## Execution notes
+
+Controller rulings made during execution that changed the plan above:
+
+- **R1:** `escalate` releases the claim and re-enqueues the request (an escalate needs a held claim).
+- **R3:** the node reports worktree warnings/removals through `post_worktree_notice` (`POST /worktree-notice`).
+- **R5:** in the CLI runtime `submit_plan` goes through the run's loopback gate server (`/plan`), not the hub-facing transport.
+- **R8:** the node token is never in the agent's environment; the MCP server of a run relays every tool to the gate server (`/tool`).
+- **U1:** usage is billed on `attach_plan`, action approval and `escalate`, not only on `complete`/`fail`.
+- `Worktrees.find` / `discard` were added to the port (delivery lookups, discard of a refused delivery).
+- Node API: decision scope is checked against the node's own services, and a thread shows only ancestor requests.
+- Gate: glob braces and unsafe command characters are refused.
+- Task 9: the hub's `GET /services` also returns `docs` globs for the node's own services (the doc watcher needs them); foreign services get `[]`.
+
 ## Follow-on (not in this plan)
 
 - **P3 Dashboard:**

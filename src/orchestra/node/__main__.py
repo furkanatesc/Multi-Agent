@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable, MutableMapping
 from types import FrameType
 
+from src.orchestra.node.doc_watch import DocWatcher
 from src.orchestra.node.gate import make_gate
 from src.orchestra.node.ports import AgentRuntime, GateFactory, NodeTransport, Worktrees
 from src.orchestra.node.runner import Runner
@@ -108,7 +109,13 @@ def main() -> int:
         model=settings.MODEL,
         max_turns=settings.MAX_TURNS,
     )
-    worker = Worker(settings, transport, runner, worktrees=worktrees)
+    worker = Worker(
+        settings,
+        transport,
+        runner,
+        worktrees=worktrees,
+        doc_watcher=DocWatcher(transport, transport.services),
+    )
     stop = threading.Event()
     install_stop_handler(stop)
     try:

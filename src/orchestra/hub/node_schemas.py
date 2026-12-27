@@ -183,13 +183,14 @@ class ChunksOut(_Out):
 
 
 class NodeServiceOut(_Out):
-    """``path`` only for the calling node's own services."""
+    """``path`` and ``docs`` only for the calling node's own services."""
 
     name: str
     node: str
     description: str
     policy: Policy
     path: str | None
+    docs: list[str] = []
 
 
 class NodeRequestOut(_Out):

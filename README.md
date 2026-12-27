@@ -30,3 +30,12 @@ invalid `orchestra.yaml`. The error names the variable or field.
 Tests: the Orchestra Postgres tests run only when `ORCHESTRA_TEST_DATABASE_URL`
 points at a **disposable** database — the test harness truncates its
 `orchestra_*` tables and downgrades its migrations. Without it they skip.
+
+## Orchestra node
+
+The node daemon (`python -m src.orchestra.node`, `pip install -e .[node]`) runs
+agents in a machine's service folders on the hub's behalf, behind a fail-closed
+permission gate. It also ships the doc watcher and the observe hook for the
+user's own Claude Code sessions. Setup, environment variables, token, runtime
+choice, hooks, Windows service and security notes (Turkish):
+[`docs/orchestra-node-setup.md`](docs/orchestra-node-setup.md).

@@ -432,6 +432,7 @@ def build_node_router(hub: Hub, waiter: QueueWaiter) -> APIRouter:
                 description=s.description,
                 policy=s.policy,
                 path=s.path if s.node == node else None,
+                docs=list(s.docs) if s.node == node else [],
             )
             for s in services
         ]

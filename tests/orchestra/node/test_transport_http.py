@@ -348,7 +348,8 @@ def test_service_speaking_routes() -> None:
                         "node": "pc-1",
                         "description": "d",
                         "policy": "automatic",
-                        "path": None,
+                        "path": "C:/repos/svc-b",
+                        "docs": ["CLAUDE.md", "docs/*.md"],
                     }
                 ],
             )
@@ -401,7 +402,8 @@ def test_service_speaking_routes() -> None:
     assert view.reply_body == "answer" and view.request.status is RequestStatus.RUNNING
     assert rec.requests[-1].method == "GET"
     svcs = t.services()
-    assert svcs[0].policy is Policy.AUTOMATIC and svcs[0].path is None
+    assert svcs[0].policy is Policy.AUTOMATIC and svcs[0].path == "C:/repos/svc-b"
+    assert svcs[0].docs == ("CLAUDE.md", "docs/*.md")
     hits = t.search_memory("patient name", service="svc-c", k=3)
     assert hits[0].score == 0.7
     assert _body(rec.requests[-1]) == {"q": "patient name", "service": "svc-c", "k": 3}

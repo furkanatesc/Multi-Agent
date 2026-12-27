@@ -5,6 +5,7 @@ No test sleeps for real seconds: waits are injected or bounded by events."""
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -414,3 +415,59 @@ def test_worker_sweeps_worktrees_and_posts_notices_despite_failures() -> None:
     assert posted[:2] == [("req-1", "warning"), ("req-2", "removed")]
     assert ("req-3", "removed") in posted
     assert worker.fatal is None
+
+
+class _FakeDocWatcher:
+    def __init__(self, auth_error: bool = False) -> None:
+        self.auth_error = auth_error
+        self.started = threading.Event()
+
+    def run(
+        self,
+        stop: threading.Event,
+        on_auth_error: Callable[[], None] | None = None,
+    ) -> None:
+        self.started.set()
+        if self.auth_error and on_auth_error is not None:
+            on_auth_error()
+            return
+        stop.wait(TIMEOUT)
+
+
+def test_worker_runs_doc_watcher_and_waits_for_it_on_stop() -> None:
+    stop = threading.Event()
+    transport = FakeTransport()
+    transport.on_claim_empty = lambda: stop.wait(0.005)
+    watcher = _FakeDocWatcher()
+    worker = Worker(
+        _settings(),
+        transport,
+        FakeRunner(),
+        wait=_no_wait,
+        poll_seconds=0.01,
+        doc_watcher=watcher,  # type: ignore[arg-type]
+    )
+    t = _start(worker, stop)
+    assert watcher.started.wait(TIMEOUT)
+    stop.set()
+    t.join(TIMEOUT)
+    assert not t.is_alive()
+    assert worker.fatal is None
+
+
+def test_doc_watcher_auth_error_is_fatal() -> None:
+    stop = threading.Event()
+    transport = FakeTransport()
+    transport.on_claim_empty = lambda: stop.wait(0.005)
+    worker = Worker(
+        _settings(),
+        transport,
+        FakeRunner(),
+        wait=_no_wait,
+        poll_seconds=0.01,
+        doc_watcher=_FakeDocWatcher(auth_error=True),  # type: ignore[arg-type]
+    )
+    t = _start(worker, stop)
+    t.join(TIMEOUT)
+    assert not t.is_alive()
+    assert worker.fatal == "node_unauthorized"

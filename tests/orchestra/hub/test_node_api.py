@@ -218,6 +218,8 @@ def test_node_auth_right_token_and_services_hide_foreign_paths(
     assert by_name["svc-b"]["description"] == "the b service"
     assert by_name["svc-b"]["policy"] == "automatic"
     assert by_name["svc-d"]["path"] is None  # another node's service
+    assert by_name["svc-b"]["docs"] == ["CLAUDE.md"]  # own: the default glob
+    assert by_name["svc-d"]["docs"] == []  # foreign: never exposed
     assert client.get(f"{P}/services", headers=N2).json()[1]["path"] is None
 
 

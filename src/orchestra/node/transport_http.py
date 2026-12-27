@@ -458,6 +458,7 @@ class HttpNodeTransport:
                     description=str(s["description"]),
                     policy=Policy(s["policy"]),
                     path=None if s.get("path") is None else str(s["path"]),
+                    docs=tuple(str(g) for g in s.get("docs") or ()),
                 )
                 for s in items
             ]

@@ -8,6 +8,20 @@ This file is updated at every **sprint & PR closure**.
 
 ## [Unreleased]
 
+#### Added (Orchestra P2 node)
+
+- Core contract for P2: one-shot per-action approvals, `escalate_to_plan`, per-request token/USD caps (R2 of the P1 plan), agent sessions and `prepare`/`store` memory ingest; contract updates use optimistic concurrency (`row_version`); `PgRequests.add` maps the idempotency unique index to `DuplicateIdempotencyKey` and `add_reply` tells duplicate (23505) from unknown request (23503). Migration `004_orchestra_node` (agent sessions, node capabilities, contract `row_version`).
+- Config: `NodeCfg.token_sha256` (the hub stores only the token's SHA-256), per-service `read_commands`, `action_commands` (restart/deploy/send) and `automatic_actions`, per-request caps in `BudgetCfg`.
+- Node-facing hub API under `/api/orchestra/node` (bearer token per node, scoped to the node's own services): heartbeat, long-poll `claim` (LISTEN `orchestra_queue` through `QueueWaiter`, polling fallback), lease, plan, authorize, action-approval, escalate, complete, fail, submit, request/service/memory reads, decisions, contracts, `/docs`, `/external` and `/worktree-notice`. `GET /services` also returns the `docs` globs for the node's own services (never for foreign ones). Memory ingest runs outside the write unit of work and a failed ingest never fails the node's call.
+- Node daemon `python -m src.orchestra.node` (`ORCHESTRA_NODE_*`, extra `[node]`): settings that fail closed (private-LAN hub URL, token length), `HttpNodeTransport` with retries, a worker (heartbeat, `MAX_PARALLEL` claim loops, per-service lock, lease keeper, backoff), and a runner that plans, escalates, requests one-shot action approval and reports usage.
+- Permission gate (PreToolUse, fail-closed): per-service `read_commands` / `action_commands` globs, no unsafe shell characters, glob braces and UNC paths refused; the loopback gate server and the MCP tool relay run per run.
+- Git worktrees for `change` runs with a trust model: trusted git dir, tamper checks, gitlinks and any link/junction in the tree refuse delivery, `find`/`discard`, a stamped lifecycle and an hourly sweep that warns and removes stale worktrees (`post_worktree_notice`).
+- `orchestrator` MCP tools (`ask`, `notify`, `request_change`, `handoff`, `search_memory`, `record_decision`, `propose_contract`, `submit_plan`) in stdio and in-process form; in a node run they are relayed to the node's gate server, so the node token is never in the agent's environment.
+- Agent runtimes: headless Claude Code CLI (subscription; Windows Job Object, bounded drain, hook preflight, required flags `--setting-sources` / `--strict-mcp-config` checked at startup) and Agent SDK (API key). The node scrubs `ORCHESTRA_NODE_TOKEN` (and for `cli` the Anthropic keys) from its own environment after loading settings.
+- Observe hook (`observe_hook.py`, user scope, N6): reports `SendMessage` and `<cross-session-message>` traffic as metadata only (service, target label, direction, time, length, SHA-256), never the body; always exits 0, silent, 3 s budget.
+- Doc watcher: posts changed docs of the node's own services (globs under the service path, no links, no `.git`, at most 1 MB, UTF-8, every 300 s) to the hub memory; runs in the worker next to the worktree sweep.
+- Docs: `docs/orchestra-node-setup.md` (Turkish): install, env vars, token and its SHA-256, `cli` vs `sdk`, MCP and hook registration, Windows service, and the security notes (separate OS user on critical hosts, narrow `read_commands`, `automatic` policy and worktree link limitations).
+
 #### Added (Orchestra P1 hub)
 
 - Core contract changes: every approval records its `operator`; a separate `ApprovalStore` port; idempotency keys scoped per sender; `ConcurrentUpdate` (`concurrent_update`); queue leases (`QUEUE_LEASE = 10 min`) with `heartbeat`, and a lease that runs out fails the request with `lease_expired` instead of re-running it.
