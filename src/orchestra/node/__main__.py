@@ -14,25 +14,38 @@ import threading
 from collections.abc import Callable
 from types import FrameType
 
-from src.orchestra.node.ports import AgentRuntime, GateFactory, Worktrees
+from src.orchestra.node.gate import make_gate
+from src.orchestra.node.ports import AgentRuntime, GateFactory, NodeTransport, Worktrees
 from src.orchestra.node.runner import Runner
+from src.orchestra.node.runtime_cli import ClaudeCliRuntime
+from src.orchestra.node.runtime_sdk import ClaudeSdkRuntime
 from src.orchestra.node.settings import ConfigError, NodeSettings, load_settings
 from src.orchestra.node.transport_http import HttpNodeTransport
 from src.orchestra.node.worker import Worker
+from src.orchestra.node.worktrees import GitWorktrees
 
 Components = tuple[Callable[[], AgentRuntime], Worktrees, GateFactory]
 
 
-def components(settings: NodeSettings) -> Components:
+def components(settings: NodeSettings, transport: NodeTransport) -> Components:
     """The runtime factory, worktrees and gate factory for `settings`.
 
-    The gate factory is ``src.orchestra.node.gate.make_gate``; this stays a
-    placeholder until the CLI/SDK runtimes (Task 8) exist, and the node refuses
-    to start without them. Worktrees are ``GitWorktrees(settings.WORKTREE_ROOT)``."""
-    raise ConfigError(
-        f"the {settings.RUNTIME} runtime and worktrees are not available in "
-        "this build yet"
-    )
+    One runtime per node (``RUNTIME``: ``cli`` → :class:`ClaudeCliRuntime`,
+    ``sdk`` → :class:`ClaudeSdkRuntime`), shared by every run; each run gets
+    its own session. Worktrees are ``GitWorktrees(settings.WORKTREE_ROOT)``;
+    the gate factory is :func:`make_gate`. ConfigError (the node refuses to
+    start) if the runtime cannot work: no ``claude`` CLI, or for ``sdk`` no
+    ``ANTHROPIC_API_KEY`` or no ``claude-agent-sdk`` package."""
+    runtime: AgentRuntime
+    if settings.RUNTIME == "sdk":
+        runtime = ClaudeSdkRuntime(settings, transport)
+    else:
+        runtime = ClaudeCliRuntime(settings, transport)
+
+    def runtime_factory() -> AgentRuntime:
+        return runtime
+
+    return runtime_factory, GitWorktrees(settings.WORKTREE_ROOT), make_gate
 
 
 def install_stop_handler(stop: threading.Event) -> None:
@@ -51,11 +64,16 @@ def install_stop_handler(stop: threading.Event) -> None:
 def main() -> int:
     try:
         settings = load_settings()
-        runtime_factory, worktrees, gate_factory = components(settings)
     except ConfigError as exc:
         print(f"orchestra node: {exc}", file=sys.stderr)
         return 2
     transport = HttpNodeTransport(settings)
+    try:
+        runtime_factory, worktrees, gate_factory = components(settings, transport)
+    except ConfigError as exc:
+        transport.close()
+        print(f"orchestra node: {exc}", file=sys.stderr)
+        return 2
     runner = Runner(
         transport,
         runtime_factory,

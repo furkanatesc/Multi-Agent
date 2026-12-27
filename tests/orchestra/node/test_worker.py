@@ -266,7 +266,11 @@ def test_main_refuses_to_start_on_bad_config(monkeypatch: Any, capsys: Any) -> N
     assert "z" * 40 not in err
 
 
-def test_main_refuses_to_run_agents_without_gate(monkeypatch: Any, capsys: Any) -> None:
+def test_main_refuses_to_run_agents_without_a_runtime(
+    monkeypatch: Any, capsys: Any
+) -> None:
+    """Task 8 wired the runtimes: the node still refuses to start (exit 2)
+    when its runtime cannot work (here: no claude CLI; sdk without a key)."""
     from src.orchestra.node.__main__ import main
 
     monkeypatch.setenv("ORCHESTRA_NODE_NAME", "pc-1")
@@ -274,8 +278,13 @@ def test_main_refuses_to_run_agents_without_gate(monkeypatch: Any, capsys: Any) 
     monkeypatch.setenv("ORCHESTRA_NODE_TOKEN", "z" * 40)
     monkeypatch.setenv("ORCHESTRA_NODE_WORKTREE_ROOT", "C:/wt")
     monkeypatch.setenv("ORCHESTRA_NODE_RUNTIME", "cli")
+    monkeypatch.setenv("ORCHESTRA_NODE_CLAUDE_PATH", "C:/nowhere/no-claude.exe")
     assert main() == 2
-    assert "not available" in capsys.readouterr().err
+    assert "claude CLI not found" in capsys.readouterr().err
+    monkeypatch.setenv("ORCHESTRA_NODE_RUNTIME", "sdk")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert main() == 2
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
 
 
 def test_stop_handler_sets_stop_then_aborts() -> None:
