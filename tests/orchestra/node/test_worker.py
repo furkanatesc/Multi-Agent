@@ -281,6 +281,7 @@ def test_main_refuses_to_run_agents_without_a_runtime(
     monkeypatch.setenv("ORCHESTRA_NODE_CLAUDE_PATH", "C:/nowhere/no-claude.exe")
     assert main() == 2
     assert "claude CLI not found" in capsys.readouterr().err
+    monkeypatch.setenv("ORCHESTRA_NODE_TOKEN", "z" * 40)  # main() scrubbed it
     monkeypatch.setenv("ORCHESTRA_NODE_RUNTIME", "sdk")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     assert main() == 2

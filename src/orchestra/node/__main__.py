@@ -8,10 +8,11 @@ aborts at once. Exit 1 if the hub refused the node's token.
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from types import FrameType
 
 from src.orchestra.node.gate import make_gate
@@ -34,18 +35,41 @@ def components(settings: NodeSettings, transport: NodeTransport) -> Components:
     ``sdk`` → :class:`ClaudeSdkRuntime`), shared by every run; each run gets
     its own session. Worktrees are ``GitWorktrees(settings.WORKTREE_ROOT)``;
     the gate factory is :func:`make_gate`. ConfigError (the node refuses to
-    start) if the runtime cannot work: no ``claude`` CLI, or for ``sdk`` no
-    ``ANTHROPIC_API_KEY`` or no ``claude-agent-sdk`` package."""
+    start) if the runtime cannot work: no ``claude`` CLI, a CLI whose
+    ``--help`` fails or lacks ``--setting-sources`` / ``--strict-mcp-config``,
+    or for ``sdk`` no ``ANTHROPIC_API_KEY`` or no ``claude-agent-sdk``
+    package."""
     runtime: AgentRuntime
     if settings.RUNTIME == "sdk":
         runtime = ClaudeSdkRuntime(settings, transport)
     else:
-        runtime = ClaudeCliRuntime(settings, transport)
+        cli = ClaudeCliRuntime(settings, transport)
+        cli.check_cli()  # probe ``claude --help`` now, not on the first run
+        runtime = cli
 
     def runtime_factory() -> AgentRuntime:
         return runtime
 
     return runtime_factory, GitWorktrees(settings.WORKTREE_ROOT), make_gate
+
+
+_SCRUBBED_ALWAYS = frozenset({"ORCHESTRA_NODE_TOKEN"})
+_SCRUBBED_FOR_CLI = frozenset({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"})
+
+
+def scrub_environment(runtime: str, environ: MutableMapping[str, str]) -> None:
+    """Remove secrets from the node's own environment once settings hold
+    them. The agent's shell commands run as the same OS user and could read
+    this process's environment (``/proc/<pid>/environ``, the PEB on Windows).
+
+    Always: ``ORCHESTRA_NODE_TOKEN`` (any letter case). ``cli`` runtime also:
+    ``ANTHROPIC_API_KEY`` / ``ANTHROPIC_AUTH_TOKEN`` (subscription billing
+    never needs them). The ``sdk`` runtime keeps ``ANTHROPIC_API_KEY``: the
+    Agent SDK hands the node's environment to the CLI it starts, which bills
+    the API with that key."""
+    names = _SCRUBBED_ALWAYS | (_SCRUBBED_FOR_CLI if runtime == "cli" else frozenset())
+    for key in [k for k in environ if k.upper() in names]:
+        environ.pop(key, None)
 
 
 def install_stop_handler(stop: threading.Event) -> None:
@@ -67,6 +91,7 @@ def main() -> int:
     except ConfigError as exc:
         print(f"orchestra node: {exc}", file=sys.stderr)
         return 2
+    scrub_environment(settings.RUNTIME, os.environ)
     transport = HttpNodeTransport(settings)
     try:
         runtime_factory, worktrees, gate_factory = components(settings, transport)
