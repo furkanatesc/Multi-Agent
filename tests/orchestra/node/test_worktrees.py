@@ -658,6 +658,27 @@ def test_sweep_does_not_follow_links(
     assert not path.exists() and keep.read_text(encoding="utf-8") == "keep me"
 
 
+@pytest.mark.parametrize("kind", ["junction", "symlink"])
+def test_sweep_skips_links_planted_in_the_root(
+    kind: str, repo: Path, wt: GitWorktrees, tmp_path: Path
+) -> None:
+    """A link at <root>/<svc> or at <root>/<svc>/<rid> pointing at a
+    worktree-looking directory outside the root is never removed."""
+    outside = tmp_path / "victim"
+    for rid in ("req-70", "req-71"):
+        (outside / rid).mkdir(parents=True)
+        (outside / rid / ".git").write_text("gitdir: x\n", encoding="utf-8")
+        (outside / rid / "precious.txt").write_text("keep", encoding="utf-8")
+    real = wt.create(repo, "req-72")
+    _link(wt._root / "svc-evil", outside, kind)  # <root>/<svc> level
+    _link(real.parent / "req-71", outside / "req-71", kind)  # <root>/<svc>/<rid>
+    far = datetime.now(UTC) + timedelta(days=30)
+    assert wt.sweep(far) == [WorktreeNotice("req-72", "removed")]
+    for rid in ("req-70", "req-71"):
+        assert (outside / rid / "precious.txt").read_text(encoding="utf-8") == "keep"
+        assert (outside / rid / ".git").exists()
+
+
 def test_relative_worktree_paths_config_still_delivers(
     tmp_path: Path, wt: GitWorktrees
 ) -> None:

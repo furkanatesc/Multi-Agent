@@ -558,11 +558,21 @@ class GitWorktrees:
         if not self._root.is_dir():
             return notices
         for service_dir in sorted(self._root.iterdir()):
-            if service_dir.name.startswith(".") or not service_dir.is_dir():
+            # A link planted at <root>/<svc> or <root>/<svc>/<rid> is never
+            # followed: the sweep would otherwise delete whatever it points to.
+            if (
+                service_dir.name.startswith(".")
+                or self._is_link(service_dir)
+                or not service_dir.is_dir()
+            ):
                 continue
             candidates: dict[str, Path] = {}
             for child in service_dir.iterdir():
-                if child.is_dir() and not child.name.startswith("."):
+                if (
+                    not child.name.startswith(".")
+                    and not self._is_link(child)
+                    and child.is_dir()
+                ):
                     candidates[child.name] = child
             stamps = service_dir / STAMP_DIR
             if stamps.is_dir():
@@ -570,6 +580,8 @@ class GitWorktrees:
                     candidates.setdefault(stamp.name, service_dir / stamp.name)
             for name in sorted(candidates):
                 path = candidates[name]
+                if self._is_link(path):
+                    continue  # a stamp naming a planted link
                 try:
                     request_id = _valid_request_id(name)
                 except WorktreeError:
@@ -599,6 +611,8 @@ class GitWorktrees:
         if age >= self._ttl:
             existed = path.exists()
             try:
+                if existed:
+                    self._checked(path, request_id)  # exactly <root>/<svc>/<rid>
                 self._remove_dir(path, self._trusted_common(path))
             except WorktreeError as exc:
                 logger.warning(

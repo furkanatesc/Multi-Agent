@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
@@ -90,20 +91,24 @@ def resolve_service(
     return best[1] if best else None
 
 
-def _ask_key(from_service: str, to: str, question: str, parent: str) -> str:
-    """sha256 of ``from|to|question|parent`` (fixed by ruling). ``context`` is
-    deliberately not part of it."""
-    raw = f"{from_service}|{to}|{question}|{parent}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+# Salts the keys of calls without a parent request (standalone/user-scope
+# mode): retries inside one MCP process still dedupe, but the same text in a
+# later session (a new process) is a new request instead of a replay of the
+# first one's answer forever.
+_PROCESS_NONCE = secrets.token_hex(16)
+
+
+def _scope(parent: str) -> str:
+    return f"parent:{parent}" if parent else f"process:{_PROCESS_NONCE}"
 
 
 def _fire_key(kind: str, from_service: str, to: str, body: str, parent: str) -> str:
-    """sha256 of the JSON-encoded ``[kind, from, to, body, parent]`` (no
-    ambiguous separators). The same text sent twice to the same service by
-    the same sender under the same parent dedupes to one request; for a
-    standalone session (no parent) that means a repeated identical notify or
-    change is a no-op at the hub, by design."""
-    raw = json.dumps([kind, from_service, to, body, parent], ensure_ascii=False)
+    """sha256 of the JSON-encoded ``[kind, from, to, body, scope]`` (no
+    ambiguous separators). `body` is the full request body (an ask's question
+    *and* context). `scope` is the parent request, or without one the
+    per-process nonce: the same call repeated under the same parent (or in
+    the same process) dedupes to one request."""
+    raw = json.dumps([kind, from_service, to, body, _scope(parent)], ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -214,7 +219,9 @@ class OrchestratorTools:
             service,
             RequestKind.ASK,
             body,
-            lambda: _ask_key(self._from or "", service, question, self._parent or ""),
+            lambda: _fire_key(
+                "ask", self._from or "", service, body, self._parent or ""
+            ),
         )
         if isinstance(info, str):
             return info

@@ -5,9 +5,10 @@ Job Object with ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` (ctypes, no extra
 dependency). Every process it starts afterwards is in the job too, orphans
 included, so ``kill`` (``TerminateJobObject``) and ``close`` (closing the last
 job handle, also when the node itself dies) end the whole tree. An interrupt
-is ``CTRL_BREAK_EVENT`` to the process group. If the job cannot be created,
-``taskkill /T /F /PID`` (absolute ``%SystemRoot%\\System32`` path, list argv)
-is the fallback.
+is ``CTRL_BREAK_EVENT`` to the process group. If the job cannot be created
+or assigned, a warning ``orchestra.job_unavailable`` (error class name only)
+is logged and ``taskkill /T /F /PID`` (absolute ``%SystemRoot%\\System32``
+path, list argv) is the fallback.
 
 POSIX: the child starts a new session; an interrupt is SIGINT to its process
 group, a kill SIGKILL to the group (which also reaches orphans that stayed in
@@ -22,6 +23,8 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from src.core.logging import logger
 
 if sys.platform == "win32":
     import ctypes
@@ -131,8 +134,15 @@ class ProcessTree:
         self._job: int | None = None
         if sys.platform == "win32":
             handle = getattr(self.proc, "_handle", None)
+            error = "NoProcessHandle"
             if handle is not None:
-                self._job = _new_job(int(handle))
+                try:
+                    self._job = _new_job(int(handle))
+                    error = "JobRefused"
+                except Exception as exc:  # noqa: BLE001 - class name only
+                    error = type(exc).__name__
+            if self._job is None:
+                logger.warning("orchestra.job_unavailable", error=error)
 
     @property
     def has_job(self) -> bool:

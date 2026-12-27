@@ -4,8 +4,10 @@ Used as a context manager around anything that holds a claim for a while
 (the run itself, or waiting for the service lock). The thread beats every
 `interval` seconds and always stops when the block exits, exceptions
 included. A 409 or 4xx answer means the claim is gone (reaped, or no longer
-running): ``lost`` turns True and the thread ends. An unreachable hub is only
-logged; the next beat tries again.
+running): ``lost`` turns True and the thread ends. Two exceptions are
+transient and only logged, the next beat tries again: an unreachable hub, and
+a 409 ``retry`` (the hub rolled back a serialization failure or lock timeout
+and the transport's own retries ran out); the lease is kept.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from types import TracebackType
 
 from src.core.logging import logger
 from src.orchestra.node.ports import HubConflict, HubRefused, NodeTransport
+
+RETRY_CODE = "retry"  # the hub's 409 code for a rolled-back, repeatable call
 
 
 class LeaseKeeper:
@@ -49,13 +53,18 @@ class LeaseKeeper:
         while not self._stop.wait(self._interval):
             try:
                 self._transport.lease(self._request_id)
-            except (HubConflict, HubRefused) as exc:
-                logger.warning(
-                    "orchestra.node_lease_lost",
-                    request_id=self._request_id,
-                    error=type(exc).__name__,
-                )
-                self._lost.set()
+            except HubConflict as exc:
+                if exc.error == RETRY_CODE:  # transient: keep the lease
+                    logger.warning(
+                        "orchestra.node_lease_failed",
+                        request_id=self._request_id,
+                        error="retry",
+                    )
+                    continue
+                self._lose(exc)
+                return
+            except HubRefused as exc:
+                self._lose(exc)
                 return
             except Exception as exc:
                 logger.warning(
@@ -63,3 +72,11 @@ class LeaseKeeper:
                     request_id=self._request_id,
                     error=type(exc).__name__,
                 )
+
+    def _lose(self, exc: Exception) -> None:
+        logger.warning(
+            "orchestra.node_lease_lost",
+            request_id=self._request_id,
+            error=type(exc).__name__,
+        )
+        self._lost.set()

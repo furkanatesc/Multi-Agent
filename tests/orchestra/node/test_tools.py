@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
+
+import pytest
 
 from src.orchestra.core.types import Policy, RequestKind, RequestStatus
 from src.orchestra.node.models import (
@@ -133,11 +136,28 @@ def test_ask_idempotency_key_deterministic() -> None:
     tools, _ = mk(t)
     tools.ask("b", "q?")
     tools.ask("b", "q?")
-    want = hashlib.sha256(b"a|b|q?|p1").hexdigest()
+    raw = json.dumps(["ask", "a", "b", "q?", "parent:p1"]).encode()
+    want = hashlib.sha256(raw).hexdigest()
     assert [s["key"] for s in t.submits] == [want, want]
-    t2 = T([RequestStatus.ANSWERED])
-    mk(t2, parent=None)[0].ask("b", "q?")
-    assert t2.submits[0]["key"] == hashlib.sha256(b"a|b|q?|").hexdigest()
+
+
+def test_keys_without_parent_are_salted_per_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.orchestra.node import tools as tools_mod
+
+    t = T([RequestStatus.ANSWERED])
+    standalone, _ = mk(t, parent=None)
+    standalone.ask("b", "q?")
+    standalone.ask("b", "q?")  # a retry in the same process dedupes
+    standalone.notify("b", "hi")
+    first = [s["key"] for s in t.submits]
+    assert first[0] == first[1] != first[2]
+    monkeypatch.setattr(tools_mod, "_PROCESS_NONCE", "a-later-session")
+    later, _ = mk(t, parent=None)
+    later.ask("b", "q?")
+    later.notify("b", "hi")
+    assert t.submits[3]["key"] not in first and t.submits[4]["key"] not in first
 
 
 def test_ask_polls_then_returns_reply() -> None:
@@ -265,12 +285,14 @@ def test_ask_empty_question_with_context() -> None:
     assert t.submits == []
 
 
-def test_ask_key_ignores_context() -> None:
+def test_ask_key_includes_context() -> None:
     t = T([RequestStatus.ANSWERED])
     tools, _ = mk(t)
     tools.ask("b", "q?", "ctx one")
     tools.ask("b", "q?", "ctx two")
-    assert t.submits[0]["key"] == t.submits[1]["key"]
+    tools.ask("b", "q?", "ctx two")
+    keys = [s["key"] for s in t.submits]
+    assert keys[0] != keys[1] == keys[2]
 
 
 def test_fire_keys_differ_by_kind_and_are_unambiguous() -> None:

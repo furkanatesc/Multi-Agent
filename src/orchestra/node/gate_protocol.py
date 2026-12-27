@@ -38,6 +38,10 @@ GATE_KEY_HEADER = "X-Orchestra-Gate-Key"
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
 HOOK_TIMEOUT_SECONDS = 5.0
+# Total time the node gives the hub's ``authorize`` (retries included),
+# strictly below the hook budget: a verdict that arrives later is discarded
+# (deny), so it can never land after the agent was already denied.
+AUTHORIZE_BUDGET_SECONDS = HOOK_TIMEOUT_SECONDS - 1.0
 RELAY_TIMEOUT_SECONDS = 180.0  # ask() polls the hub for up to two minutes
 
 # Arguments of every relayed tool: (name, kind, required); kind is "str",

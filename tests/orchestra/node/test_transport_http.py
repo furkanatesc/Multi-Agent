@@ -21,6 +21,10 @@ from src.orchestra.core.types import (
     StepCategory,
     Usage,
 )
+from src.orchestra.node.gate_protocol import (
+    AUTHORIZE_BUDGET_SECONDS,
+    HOOK_TIMEOUT_SECONDS,
+)
 from src.orchestra.node.models import SessionReport
 from src.orchestra.node.ports import (
     HubBadResponse,
@@ -99,7 +103,9 @@ class Recorder:
         return self.handler(request)
 
 
-def _transport(handler: Handler) -> tuple[HttpNodeTransport, Recorder]:
+def _transport(
+    handler: Handler, clock: Callable[[], float] | None = None
+) -> tuple[HttpNodeTransport, Recorder]:
     rec = Recorder(handler)
     settings = NodeSettings(
         NAME="pc-1",
@@ -109,7 +115,9 @@ def _transport(handler: Handler) -> tuple[HttpNodeTransport, Recorder]:
         RUNTIME="cli",
     )
     client = httpx.Client(transport=httpx.MockTransport(rec))
-    return HttpNodeTransport(settings, client=client), rec
+    if clock is None:
+        return HttpNodeTransport(settings, client=client), rec
+    return HttpNodeTransport(settings, client=client, clock=clock), rec
 
 
 def _ok(payload: Any = None, status: int = 200) -> Handler:
@@ -180,6 +188,48 @@ def test_409_retry_gives_up_as_conflict() -> None:
         t.lease("req-1")
     assert info.value.error == "retry"
     assert len(rec.requests) == 3
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_authorize_budget_is_below_the_hook_budget() -> None:
+    assert AUTHORIZE_BUDGET_SECONDS < HOOK_TIMEOUT_SECONDS
+    clock = _Clock()
+    timeouts: list[float] = []
+
+    def slow(r: httpx.Request) -> httpx.Response:
+        timeouts.append(r.extensions["timeout"]["read"])
+        clock.now += 1.5
+        return httpx.Response(409, json={"error": "retry"})
+
+    t, rec = _transport(slow, clock)
+    with pytest.raises(HubUnavailable):
+        t.authorize("req-1", StepCategory.EDIT, "a.py")
+    # attempt 1 at t=0 (4 s left), attempt 2 at 1.5 (2.5 s left), attempt 3
+    # at 3.0 (1 s left) returns at 4.5 > budget: discarded as late
+    assert timeouts == [AUTHORIZE_BUDGET_SECONDS, 2.5, 1.0]
+    assert len(rec.requests) == 3
+
+
+def test_late_authorize_verdict_is_discarded() -> None:
+    clock = _Clock()
+
+    def late_allow(_r: httpx.Request) -> httpx.Response:
+        clock.now += AUTHORIZE_BUDGET_SECONDS + 0.1
+        return httpx.Response(
+            200, json={"allowed": True, "reason": "", "step_index": 0}
+        )
+
+    t, _ = _transport(late_allow, clock)
+    with pytest.raises(HubUnavailable) as info:
+        t.authorize("req-1", StepCategory.EDIT, "a.py")
+    assert str(info.value) == "late_reply"
 
 
 @pytest.mark.parametrize(

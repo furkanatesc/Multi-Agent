@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -172,7 +173,11 @@ def main(
     transport_factory: Callable[[], ObserveTransport | None] | None = None,
 ) -> int:
     """Always 0; stdout is never written (`stdout` exists only for symmetry
-    with the gate hook and tests)."""
+    with the gate hook and tests). With the process's own streams (`stdout`
+    None: the real hook) the worker first disables logging and points
+    ``sys.stdout`` at devnull, before any lazy import, so no imported module
+    can configure logging onto (or print to) the session's stdout."""
+    real_streams = stdout is None
     del stdout
     err = stderr if stderr is not None else sys.stderr.buffer
     environ = env if env is not None else os.environ
@@ -180,9 +185,12 @@ def main(
 
     def work() -> None:
         try:
+            if real_streams:
+                logging.disable(logging.CRITICAL)
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
             src = stdin if stdin is not None else sys.stdin.buffer
             _report(src.read(), factory, clock)
-        except Exception as exc:  # noqa: BLE001 - never block the session
+        except BaseException as exc:  # noqa: BLE001 - never block the session
             try:
                 err.write(f"orchestra observe: {type(exc).__name__}\n".encode())
                 err.flush()

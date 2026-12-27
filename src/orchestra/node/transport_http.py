@@ -10,13 +10,18 @@
   :class:`HubRefused`; 5xx and every httpx error (connection, timeout,
   decoding, redirects) →
   :class:`HubUnavailable`; unreadable JSON → :class:`HubBadResponse`.
-- Timeouts: ``DEFAULT_TIMEOUT``; the long-poll claim ``CLAIM_TIMEOUT``.
+- Timeouts: ``DEFAULT_TIMEOUT``; the long-poll claim ``CLAIM_TIMEOUT``;
+  ``authorize`` has a total budget of ``AUTHORIZE_BUDGET_SECONDS`` (4 s,
+  retries included, below the 5 s hook budget): no attempt starts after it
+  and a reply that arrives after it raises :class:`HubUnavailable`
+  (``late_reply``), so the gate denies instead of using a stale verdict.
 - ``trust_env=False``: no proxy from the environment ever sees the token.
 """
 
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from types import MappingProxyType
@@ -33,6 +38,7 @@ from src.orchestra.core.types import (
     StepCategory,
     Usage,
 )
+from src.orchestra.node.gate_protocol import AUTHORIZE_BUDGET_SECONDS
 from src.orchestra.node.models import (
     Authorization,
     Claim,
@@ -217,10 +223,17 @@ def parse_claim(d: Mapping[str, Any]) -> Claim:
 class HttpNodeTransport:
     """The node's only way to the hub."""
 
-    def __init__(self, settings: NodeSettings, client: httpx.Client | None = None):
+    def __init__(
+        self,
+        settings: NodeSettings,
+        client: httpx.Client | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self._base = settings.HUB_URL.rstrip("/") + API_PREFIX
         self._token = settings.TOKEN
         self._client = client if client is not None else httpx.Client(trust_env=False)
+        self._clock = clock
 
     def __repr__(self) -> str:
         return f"HttpNodeTransport({self._base!r})"
@@ -234,19 +247,30 @@ class HttpNodeTransport:
         path: str,
         body: Mapping[str, Any] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        budget: float | None = None,
     ) -> httpx.Response:
+        """`budget`: total seconds for every attempt together (see module)."""
         headers = {"Authorization": f"Bearer {self._token.get_secret_value()}"}
+        deadline = None if budget is None else self._clock() + budget
         for attempt in range(RETRIES + 1):
+            per_attempt = timeout
+            if deadline is not None:
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    raise HubUnavailable("budget_exhausted")
+                per_attempt = min(timeout, remaining)
             try:
                 resp = self._client.request(
                     method,
                     self._base + path,
                     json=body,
                     headers=headers,
-                    timeout=timeout,
+                    timeout=per_attempt,
                 )
             except httpx.HTTPError as exc:  # transport, decoding, redirects
                 raise HubUnavailable(type(exc).__name__) from None
+            if deadline is not None and self._clock() > deadline:
+                raise HubUnavailable("late_reply")
             if resp.status_code < 400:
                 return resp
             code = _error_code(resp)
@@ -267,8 +291,9 @@ class HttpNodeTransport:
         path: str,
         body: Mapping[str, Any] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        budget: float | None = None,
     ) -> Any:
-        resp = self._call(method, path, body, timeout)
+        resp = self._call(method, path, body, timeout, budget)
         try:
             return resp.json()
         except ValueError:
@@ -354,6 +379,7 @@ class HttpNodeTransport:
             "POST",
             f"/requests/{_rid(request_id)}/authorize",
             {"category": str(category), "target": target},
+            budget=AUTHORIZE_BUDGET_SECONDS,
         )
 
         def parse(d: Any) -> Authorization:
