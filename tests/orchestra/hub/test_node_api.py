@@ -573,7 +573,7 @@ def test_claim_out_contents_for_an_ask(hub: Hub, client: TestClient) -> None:
         "policy": "automatic",
     }
     assert claimed["commands"] == {
-        "read": ["git status", "git log*"],
+        "read": ["git status", "git log -n 20 --oneline"],
         "actions": {"restart": ["systemctl restart svc-b"]},
         "automatic": ["pytest*"],
     }

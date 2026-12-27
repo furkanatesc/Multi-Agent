@@ -30,7 +30,7 @@ def _settings(**overrides: Any) -> NodeSettings:
 
 def test_defaults_and_private_hub_accepted() -> None:
     s = _settings()
-    assert s.MAX_PARALLEL == 1
+    assert s.MAX_PARALLEL == 2  # a same-node ask can be answered mid-run
     assert s.CLAUDE_PATH == "claude"
     assert s.MODEL == ""
     assert s.MAX_TURNS == 40
@@ -109,9 +109,9 @@ def test_load_settings_reads_env_and_names_missing_vars(
     monkeypatch.setenv("ORCHESTRA_NODE_TOKEN", TOKEN)
     monkeypatch.setenv("ORCHESTRA_NODE_WORKTREE_ROOT", "C:/wt")
     monkeypatch.setenv("ORCHESTRA_NODE_RUNTIME", "sdk")
-    monkeypatch.setenv("ORCHESTRA_NODE_MAX_PARALLEL", "2")
+    monkeypatch.setenv("ORCHESTRA_NODE_MAX_PARALLEL", "3")
     s = load_settings()
-    assert (s.NAME, s.RUNTIME, s.MAX_PARALLEL) == ("pc-1", "sdk", 2)
+    assert (s.NAME, s.RUNTIME, s.MAX_PARALLEL) == ("pc-1", "sdk", 3)
 
 
 def test_load_settings_bad_literal_does_not_echo_values(

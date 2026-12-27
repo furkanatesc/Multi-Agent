@@ -281,7 +281,7 @@ def test_command_config_and_view(tmp_path: Path) -> None:
     ).replace(
         "    tags: [core]\n",
         "    tags: [core]\n"
-        '    read_commands: ["git log*"]\n'
+        '    read_commands: ["git log -n 20 --oneline"]\n'
         "    action_commands:\n"
         '      restart: ["Restart-Service *"]\n'
         '    automatic_actions: ["git status"]\n',
@@ -289,7 +289,7 @@ def test_command_config_and_view(tmp_path: Path) -> None:
     cfg = load_config(_write(tmp_path, text))
     view = HubConfigView(cfg)
     cmds = view.service_commands("svc-a")
-    assert cmds.read == ("git log*",)
+    assert cmds.read == ("git log -n 20 --oneline",)
     assert cmds.actions == {StepCategory.RESTART: ("Restart-Service *",)}
     assert cmds.automatic == ("git status",)
     empty = view.service_commands("svc-b")
@@ -298,6 +298,41 @@ def test_command_config_and_view(tmp_path: Path) -> None:
     assert view.node_token_hash("node-1") == HEX
     assert view.node_token_hash("node-2") is None
     assert view.node_token_hash("nope") is None
+
+
+@pytest.mark.parametrize(
+    "pattern", ["git log*", "Get-Content *", "git status?", "git [a]", "*", "  "]
+)
+def test_read_commands_must_be_exact(tmp_path: Path, pattern: str) -> None:
+    text = VALID.replace(
+        "    tags: [core]\n",
+        f'    tags: [core]\n    read_commands: ["git status", "{pattern}"]\n',
+    )
+    message = _bad(tmp_path, text)
+    assert "read_commands[1]" in message
+
+
+def test_action_commands_may_keep_globs(tmp_path: Path) -> None:
+    text = VALID.replace(
+        "    tags: [core]\n",
+        "    tags: [core]\n"
+        '    action_commands:\n      restart: ["Restart-Service *"]\n'
+        '    automatic_actions: ["pytest*"]\n',
+    )
+    load_config(_write(tmp_path, text))
+
+
+def test_two_nodes_with_one_token_are_refused(tmp_path: Path) -> None:
+    text = VALID.replace(
+        "  - name: node-1\n    os: linux\n",
+        f"  - name: node-1\n    os: linux\n    token_sha256: {HEX}\n",
+    ).replace(
+        "  - name: node-2\n",
+        f"  - name: node-2\n    token_sha256: {HEX}\n",
+    )
+    message = _bad(tmp_path, text)
+    assert "token_sha256" in message and "'node-1'" in message
+    assert "'node-2'" in message and HEX not in message
 
 
 def test_per_request_budgets_round_trip(tmp_path: Path) -> None:

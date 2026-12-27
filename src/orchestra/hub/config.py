@@ -79,6 +79,9 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+_GLOB_CHARS = frozenset("*?[")
+
+
 class NodeCfg(_Strict):
     name: str = Field(min_length=1)
     os: str = Field(min_length=1)
@@ -103,12 +106,28 @@ class ServiceCfg(_Strict):
     policy: Policy = Policy.APPROVED
     memory: MemoryScope = MemoryScope.INCLUDE
     tags: list[str] = Field(default_factory=list)
+    # Exact commands the node runs without asking the hub. They bypass the
+    # gate's path containment, so no glob is allowed here (``git log*`` would
+    # also allow ``git log --output=C:/x``, ``Get-Content *`` any UNC path).
     read_commands: list[str] = Field(default_factory=list)
     action_commands: dict[Literal["restart", "deploy", "send"], list[str]] = Field(
         default_factory=dict
     )
     # Command globs allowed to run without approval under the automatic policy.
     automatic_actions: list[str] = Field(default_factory=list)
+
+    @field_validator("read_commands")
+    @classmethod
+    def _exact_reads(cls, commands: list[str]) -> list[str]:
+        for i, command in enumerate(commands):
+            if any(ch in command for ch in _GLOB_CHARS):
+                raise ValueError(
+                    f"read_commands[{i}] must be an exact command (no * ? [): "
+                    "read-listed commands bypass path containment"
+                )
+            if not command.strip():
+                raise ValueError(f"read_commands[{i}] is empty")
+        return commands
 
 
 class BudgetCfg(_Strict):
@@ -162,6 +181,17 @@ def _reference_errors(cfg: OrchestraConfig) -> list[str]:
         for name, count in Counter(names).items():
             if count > 1:
                 errors.append(f"{kind}: duplicate name '{name}'")
+    by_token: dict[str, list[str]] = {}
+    for n in cfg.nodes:
+        if n.token_sha256 is not None:
+            by_token.setdefault(n.token_sha256, []).append(n.name)
+    for names in by_token.values():
+        if len(names) > 1:
+            errors.append(
+                "nodes: token_sha256 shared by nodes "
+                + ", ".join(f"'{name}'" for name in names)
+                + " (each node needs its own token)"
+            )
     nodes = {n.name for n in cfg.nodes}
     for i, s in enumerate(cfg.services):
         if s.node not in nodes:

@@ -57,7 +57,7 @@ services:
     path: /srv/svc-b
     description: the b service
     policy: automatic
-    read_commands: ["git status", "git log*"]
+    read_commands: ["git status", "git log -n 20 --oneline"]
     action_commands:
       restart: ["systemctl restart svc-b"]
     automatic_actions: ["pytest*"]

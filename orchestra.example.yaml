@@ -18,8 +18,9 @@ nodes:
     os: windows
     billing: api
 
-# Seeding inserts missing services only; after that the dashboard owns
-# policy and memory toggles (differences are logged as drift).
+# Seeding inserts missing services only; after that the hub's stored values
+# own policy and memory toggles (the dashboard that edits them arrives in P3;
+# differences are logged as drift).
 services:
   - name: svc-a
     node: node-1
@@ -29,8 +30,11 @@ services:
     policy: approved        # approved | automatic
     memory: include         # include | exclude
     tags: [backend]
-    # Command globs the node may run (data, not code). Reads need no approval.
-    read_commands: ["git log*", "git status", "Get-Content *"]
+    # Exact read-only commands the node may run without asking the hub (data,
+    # not code). They BYPASS the gate's path containment, so they must be
+    # exact strings: no * ? [ (the hub refuses them). "git log*" would also
+    # allow "git log --output=<file>", "Get-Content *" any path incl. UNC.
+    read_commands: ["git status", "git log -n 20 --oneline", "git diff --stat"]
     action_commands:        # categories: restart | deploy | send
       restart: ["Restart-Service *"]
     # Globs allowed without approval when policy is automatic.
@@ -47,6 +51,8 @@ services:
     memory: exclude
 
 # Optional per-service daily caps; the node's billing mode picks the cap.
+# Token caps count input + output tokens only; cache tokens are recorded and
+# shown but not counted. USD caps use the full priced cost.
 budgets:
   svc-a:
     daily_tokens: 2000000

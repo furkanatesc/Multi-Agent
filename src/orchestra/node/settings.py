@@ -22,6 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PREFIX = "ORCHESTRA_NODE_"
 MIN_NODE_TOKEN_LENGTH = 32
 MAX_PARALLEL_LIMIT = 4
+DEFAULT_MAX_PARALLEL = 2
 _ALLOWED_NETS = tuple(
     ipaddress.ip_network(n)
     for n in (
@@ -84,7 +85,10 @@ class NodeSettings(BaseSettings):
     TOKEN: SecretStr
     WORKTREE_ROOT: Path
     RUNTIME: Literal["cli", "sdk"]
-    MAX_PARALLEL: int = 1
+    # 2, not 1: with one claim loop an agent that calls ``ask`` on another
+    # service of the same node waits for a reply that loop can never
+    # produce (the pilot runs three services on one node).
+    MAX_PARALLEL: int = DEFAULT_MAX_PARALLEL
     CLAUDE_PATH: str = "claude"
     MODEL: str = ""
     MAX_TURNS: int = 40
