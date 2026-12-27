@@ -99,9 +99,14 @@ def _ask_gate(
 
 
 def _decide(
-    stdin_text: str, env: Mapping[str, str], timeout: float
+    stdin_bytes: bytes, env: Mapping[str, str], timeout: float
 ) -> tuple[bool, str]:
     from src.orchestra.node.gate_protocol import ENV_GATE_KEY, ENV_GATE_URL
+
+    try:
+        stdin_text = stdin_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Deny("hook_input_invalid") from None
 
     url, key = env.get(ENV_GATE_URL, ""), env.get(ENV_GATE_KEY, "")
     if not url or not key:
@@ -125,15 +130,20 @@ def _decide(
 
 def main(
     *,
-    stdin: IO[str] | None = None,
-    stdout: IO[str] | None = None,
-    stderr: IO[str] | None = None,
+    stdin: IO[bytes] | None = None,
+    stdout: IO[bytes] | None = None,
+    stderr: IO[bytes] | None = None,
     env: Mapping[str, str] | None = None,
     timeout: float | None = None,
 ) -> int:
-    """0 on allow, 2 on deny (every failure is a deny)."""
-    out = stdout if stdout is not None else sys.stdout
-    err = stderr if stderr is not None else sys.stderr
+    """0 on allow, 2 on deny (every failure is a deny).
+
+    Byte streams on purpose: the hook input is UTF-8 JSON, and under
+    ``python -I`` the text streams use the locale code page (cp1254 on a
+    Turkish Windows; ``PYTHONUTF8`` is ignored), which would garble or reject
+    Turkish tool input."""
+    out = stdout if stdout is not None else sys.stdout.buffer
+    err = stderr if stderr is not None else sys.stderr.buffer
     if timeout is None:
         from src.orchestra.node.gate_protocol import HOOK_TIMEOUT_SECONDS
 
@@ -142,7 +152,7 @@ def main(
 
     def work() -> None:
         try:
-            src = stdin if stdin is not None else sys.stdin
+            src = stdin if stdin is not None else sys.stdin.buffer
             answer.append(
                 _decide(src.read(), env if env is not None else os.environ, timeout)
             )
@@ -160,10 +170,10 @@ def main(
     if not allow and not reason:
         reason = "denied"
     try:
-        out.write(json.dumps(_decision(allow, reason)) + "\n")
+        out.write((json.dumps(_decision(allow, reason)) + "\n").encode("utf-8"))
         out.flush()
         if not allow:
-            err.write(f"orchestra gate denied: {reason}\n")
+            err.write(f"orchestra gate denied: {reason}\n".encode("utf-8"))
             err.flush()
     except Exception:  # noqa: BLE001 - a broken pipe must still deny
         return 2

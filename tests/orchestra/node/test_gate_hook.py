@@ -47,12 +47,16 @@ class FakeGate:
 def run_hook(
     env: Mapping[str, str], stdin: str = json.dumps(HOOK_IN), timeout: float = 5.0
 ) -> tuple[int, dict[str, object] | None, str]:
-    out, err = io.StringIO(), io.StringIO()
+    out, err = io.BytesIO(), io.BytesIO()
     code = gate_hook.main(
-        stdin=io.StringIO(stdin), stdout=out, stderr=err, env=env, timeout=timeout
+        stdin=io.BytesIO(stdin.encode("utf-8")),
+        stdout=out,
+        stderr=err,
+        env=env,
+        timeout=timeout,
     )
-    text = out.getvalue()
-    return code, (json.loads(text) if text.strip() else None), err.getvalue()
+    text = out.getvalue().decode("utf-8")
+    return code, (json.loads(text) if text.strip() else None), err.getvalue().decode()
 
 
 def _deny_reason(doc: dict[str, object] | None) -> str:
@@ -256,3 +260,58 @@ def test_runs_as_isolated_script(allow_server: tuple[GateServer, FakeGate]) -> N
         "allow"
     )
     assert gate.calls == [("Read", {"file_path": "a.py"})]
+
+
+TURKISH = "şema Ş ğ İ ı"
+
+
+def test_turkish_tool_input_reaches_gate_exactly(
+    allow_server: tuple[GateServer, FakeGate],
+) -> None:
+    srv, gate = allow_server
+    raw = json.dumps(
+        {"tool_name": "Read", "tool_input": {"file_path": TURKISH}},
+        ensure_ascii=False,
+    )
+    code, _, _ = run_hook({ENV_GATE_URL: srv.url, ENV_GATE_KEY: srv.key}, raw)
+    assert code == 0
+    assert gate.calls == [("Read", {"file_path": TURKISH})]
+
+
+def test_non_utf8_stdin_is_denied(allow_server: tuple[GateServer, FakeGate]) -> None:
+    srv, gate = allow_server
+    out, err = io.BytesIO(), io.BytesIO()
+    code = gate_hook.main(
+        stdin=io.BytesIO(b'{"tool_name": "Read", "tool_input": {"x": "\xff"}}'),
+        stdout=out,
+        stderr=err,
+        env={ENV_GATE_URL: srv.url, ENV_GATE_KEY: srv.key},
+    )
+    assert code == 2 and gate.calls == []
+
+
+def test_isolated_script_reads_utf8_whatever_the_locale(
+    allow_server: tuple[GateServer, FakeGate],
+) -> None:
+    """Raw UTF-8 on stdin of ``python -I`` (locale code page streams)."""
+    import os
+
+    srv, gate = allow_server
+    script = str(Path(gate_hook.__file__).resolve())
+    env = {ENV_GATE_URL: srv.url, ENV_GATE_KEY: srv.key, "PYTHONIOENCODING": "cp1254"}
+    for k in ("SYSTEMROOT", "PATH", "TEMP", "TMP"):
+        if k in os.environ:
+            env[k] = os.environ[k]
+    payload = json.dumps(
+        {"tool_name": "Read", "tool_input": {"file_path": TURKISH}, "tool_use_id": "t"},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-I", script],
+        input=payload,
+        capture_output=True,
+        env=env,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert gate.calls == [("Read", {"file_path": TURKISH})]

@@ -268,3 +268,89 @@ def test_make_tools_relay_mode_needs_no_transport() -> None:
 def test_make_tools_standalone_needs_transport() -> None:
     with pytest.raises(ValueError):
         make_tools(None, {}, Path("C:/a"))
+
+
+# -- fix round 1 ------------------------------------------------------------------
+
+
+def test_preflight_probe_is_denied_without_the_gate() -> None:
+    gate = PendingGate(pending=True)
+    hits: list[int] = []
+    with GateServer(gate, None, on_pending=lambda: hits.append(1)) as srv:
+        body = {"tool_name": "X", "tool_input": {}, "tool_use_id": srv.preflight_id}
+        status, doc = post(srv, "/check", body)
+        assert status == 200 and doc == {"allow": False, "reason": "preflight"}
+        assert srv.check_records() == [] and srv.checked_ids() == set()
+    assert gate.calls == [] and hits == []
+
+
+def test_check_records_keep_ids_and_tools() -> None:
+    with GateServer(PendingGate(), None) as srv:
+        post(srv, "/check", {"tool_name": "Read", "tool_input": {}, "tool_use_id": "a"})
+        post(srv, "/check", {"tool_name": "Bash", "tool_input": {}})
+        assert srv.check_records() == [("a", "Read"), ("", "Bash")]
+
+
+class SlowTools(OrchestratorTools):
+    def __init__(self) -> None:
+        super().__init__(T(), "svc-b", "r")
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def list_services(self) -> str:
+        self.started.set()
+        self.release.wait(5)
+        return "done"
+
+
+def test_close_waits_for_in_flight_and_refuses_new_tool_calls() -> None:
+    import time
+
+    tools = SlowTools()
+    srv = GateServer(PendingGate(), tools)
+    srv.start()
+    out: list[tuple[int, Any]] = []
+    t = threading.Thread(
+        target=lambda: out.append(
+            post(srv, "/tool", {"tool": "list_services", "args": {}})
+        )
+    )
+    t.start()
+    assert tools.started.wait(5)
+    threading.Timer(0.3, tools.release.set).start()
+    t0 = time.monotonic()
+    srv.close()
+    assert time.monotonic() - t0 < 3  # waited for the handler (≤ 2 s)
+    t.join(5)
+    assert out == [(200, {"result": "done"})]
+
+
+def test_tool_refused_once_closing() -> None:
+    srv = GateServer(PendingGate(), OrchestratorTools(T(), "svc-b", "r"))
+    srv.start()
+    srv._closing = True  # the state close() sets first
+    try:
+        status, doc = post(srv, "/tool", {"tool": "list_services", "args": {}})
+    finally:
+        srv.close()
+    assert status == 503 and doc["error"] == "closing"
+
+
+def test_close_wait_is_bounded() -> None:
+    import time
+
+    tools = SlowTools()
+    srv = GateServer(PendingGate(), tools)
+    srv.start()
+    t = threading.Thread(
+        target=lambda: post(srv, "/tool", {"tool": "list_services", "args": {}}),
+        daemon=True,
+    )
+    t.start()
+    assert tools.started.wait(5)
+    t0 = time.monotonic()
+    srv.close()
+    took = time.monotonic() - t0
+    tools.release.set()
+    t.join(5)
+    assert 1.5 < took < 4

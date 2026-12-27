@@ -10,6 +10,27 @@ compared with ``hmac.compare_digest``. Endpoints:
 - ``/tool``: the stdio MCP server's relay → the run's own
   ``OrchestratorTools`` (sender and parent fixed by the node: ruling R8).
 
+A preflight id (``preflight_id``) lets the runtime test the exact hook
+command before the agent starts: a ``/check`` carrying it is always denied
+``preflight`` without asking the gate, and is neither remembered nor counted.
+
+``check_records`` lists ``(tool_use_id, tool)`` of every real ``/check``; the
+runtime compares them with the stream and reports checks that match no tool
+call of the agent as ``unmatched_check``.
+
+**The per-run key is visible to the agent's own shell commands** (they
+inherit ``ORCHESTRA_GATE_KEY``). With it a command can: ask the gate about a
+tool call (``/check``: a decision and, at most, a recorded denial or a
+pending verdict the hub itself would give for the same call — this pollutes
+the trace, hence ``unmatched_check``); call the orchestrator tools
+(``/tool``), which the gate allows in every profile anyway, with the sender
+and parent still fixed by the node; and submit a plan (``/plan``, plan
+profile only), the same as ``submit_plan``. It cannot reach the node token,
+``authorize``, ``complete`` or ``fail``.
+
+``close`` refuses new ``/tool`` calls at once, stops the server and waits up
+to ``CLOSE_WAIT_SECONDS`` for handlers still running.
+
 Fails closed: a missing or wrong key, a body over ``MAX_BODY_BYTES``, bad
 JSON, an unknown path or any exception answers a non-200 status with
 ``{"error", "allow": false, "reason"}``. Nothing is logged: not bodies, not
@@ -39,6 +60,8 @@ from src.orchestra.node.ports import GatePort
 from src.orchestra.node.tools import OrchestratorTools, parse_plan
 
 _SOCKET_TIMEOUT = 15.0
+CLOSE_WAIT_SECONDS = 2.0
+PREFLIGHT_REASON = "preflight"
 _MAX_TOOL_USE_ID = 200
 
 
@@ -69,6 +92,11 @@ class GateServer:
         self._lock = threading.Lock()
         self._plan: tuple[tuple[PlanStep, ...], str] | None = None
         self._checked: set[str] = set()
+        self._records: list[tuple[str, str]] = []
+        self.preflight_id = "orchestra-preflight-" + secrets.token_hex(16)
+        self._closing = False
+        self._in_flight = 0
+        self._idle = threading.Condition(self._lock)
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -98,9 +126,15 @@ class GateServer:
         server, thread = self._server, self._thread
         if server is None:
             return
+        with self._lock:
+            self._closing = True
         try:
             server.shutdown()
         finally:
+            with self._idle:
+                self._idle.wait_for(
+                    lambda: self._in_flight == 0, timeout=CLOSE_WAIT_SECONDS
+                )
             server.server_close()
             if thread is not None:
                 thread.join(timeout=10)
@@ -123,6 +157,20 @@ class GateServer:
     def checked_ids(self) -> set[str]:
         with self._lock:
             return set(self._checked)
+
+    def check_records(self) -> list[tuple[str, str]]:
+        """``(tool_use_id or "", tool)`` of every real ``/check``, in order."""
+        with self._lock:
+            return list(self._records)
+
+    def enter(self) -> None:
+        with self._lock:
+            self._in_flight += 1
+
+    def leave(self) -> None:
+        with self._idle:
+            self._in_flight -= 1
+            self._idle.notify_all()
 
     # -- handling (called on handler threads) -------------------------------------
 
@@ -147,9 +195,17 @@ class GateServer:
         if not isinstance(tool, str) or not isinstance(tool_input, dict):
             raise _Reject(400, "bad_input")
         use_id = body.get("tool_use_id")
-        if isinstance(use_id, str) and 0 < len(use_id) <= _MAX_TOOL_USE_ID:
-            with self._lock:
-                self._checked.add(use_id)
+        if use_id == self.preflight_id:
+            return {"allow": False, "reason": PREFLIGHT_REASON}
+        valid_id = (
+            use_id
+            if isinstance(use_id, str) and 0 < len(use_id) <= _MAX_TOOL_USE_ID
+            else ""
+        )
+        with self._lock:
+            if valid_id:
+                self._checked.add(valid_id)
+            self._records.append((valid_id, tool[:100]))
         verdict = self._gate.check(tool, tool_input)
         if verdict.pending != "none" and self._on_pending is not None:
             self._on_pending()
@@ -174,6 +230,10 @@ class GateServer:
         return {"ok": True}
 
     def _tool(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            closing = self._closing
+        if closing:
+            raise _Reject(503, "closing")
         if self._tools is None:
             raise _Reject(403, "tools_not_available")
         name = body.get("tool")
@@ -193,14 +253,20 @@ def _handler(owner: GateServer) -> type[BaseHTTPRequestHandler]:
         sys_version = ""
 
         def do_POST(self) -> None:  # noqa: N802 - http.server API
+            owner.enter()
             try:
+                # Read the (size-capped) body first: answering before it is
+                # read can reset the connection under the client's send.
+                body = self._body()
                 if not owner.key_ok(self.headers.get(GATE_KEY_HEADER)):
                     raise _Reject(401, "bad_key")
-                self._reply(200, owner.dispatch(self.path, self._body()))
+                self._reply(200, owner.dispatch(self.path, body))
             except _Reject as rej:
                 self._error(rej.status, rej.code)
             except Exception:  # noqa: BLE001 - fail closed, never echo content
                 self._error(500, "gate_server_error")
+            finally:
+                owner.leave()
 
         def do_GET(self) -> None:  # noqa: N802
             self._error(405, "method_not_allowed")
