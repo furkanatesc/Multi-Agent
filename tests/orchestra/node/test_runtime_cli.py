@@ -1,0 +1,467 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.orchestra.core.types import Usage
+from src.orchestra.node.gate_protocol import ENV_GATE_KEY, ENV_GATE_URL
+from src.orchestra.node.models import Profile
+from src.orchestra.node.ports import GateVerdict, RunResult, RunSpec
+from src.orchestra.node.runtime_cli import (
+    DISALLOWED_TOOLS,
+    ClaudeCliRuntime,
+    hook_command,
+)
+from src.orchestra.node.settings import ConfigError, NodeSettings
+from src.orchestra.node.usage_map import to_usage
+from tests.orchestra.node.test_tools import T
+
+FAKE = str(Path(__file__).with_name("fake_claude.py").resolve())
+TOKEN = "node-token-" + "x" * 40
+HELP_WITH_MAX_TURNS = (
+    "  --setting-sources <s>\n  --strict-mcp-config\n  --max-turns <n>\n"
+)
+
+
+class Gate:
+    """Allows everything except the tools in `deny`; `pend` goes pending."""
+
+    def __init__(self, deny: tuple[str, ...] = (), pend: tuple[str, ...] = ()) -> None:
+        self.deny = deny
+        self.pend = pend
+        self.calls: list[str] = []
+        self._pending: GateVerdict | None = None
+
+    @property
+    def denials(self) -> list[tuple[str, str]]:
+        return []
+
+    def check(self, tool: str, tool_input: Mapping[str, object]) -> GateVerdict:
+        self.calls.append(tool)
+        if tool in self.pend:
+            self._pending = GateVerdict(False, "per_action", "action_approval", 0)
+            return self._pending
+        if tool in self.deny:
+            return GateVerdict(False, "profile_read_only", "none", None)
+        return GateVerdict(True, "", "none", None)
+
+    def pending(self) -> GateVerdict | None:
+        return self._pending
+
+
+class Env:
+    def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.tmp = tmp
+        self.mp = monkeypatch
+        self.scenario = tmp / "scenario.json"
+        self.record = tmp / "record.json"
+        self.helplog = tmp / "help.log"
+        self.cwd = tmp / "svc"
+        self.cwd.mkdir()
+        monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", str(self.scenario))
+        monkeypatch.setenv("FAKE_CLAUDE_RECORD", str(self.record))
+        monkeypatch.setenv("FAKE_CLAUDE_HELPLOG", str(self.helplog))
+        monkeypatch.setenv("ORCHESTRA_NODE_TOKEN", TOKEN)
+        monkeypatch.setenv("ORCHESTRA_NODE_HUB_URL", "http://127.0.0.1:8000")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "auth-fake")
+        monkeypatch.setenv("CLAUDE_CODE_SIMPLE", "1")
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+
+    def settings(self) -> NodeSettings:
+        return NodeSettings(
+            NAME="n1",
+            HUB_URL="http://127.0.0.1:8000",
+            TOKEN=TOKEN,  # type: ignore[arg-type]
+            WORKTREE_ROOT=self.tmp / "wt",
+            RUNTIME="cli",
+            CLAUDE_PATH=sys.executable,
+        )
+
+    def runtime(self, **kw: Any) -> ClaudeCliRuntime:
+        kw.setdefault("grace_seconds", 10.0)
+        return ClaudeCliRuntime(
+            self.settings(), T(), command=[sys.executable, FAKE], **kw
+        )
+
+    def spec(
+        self,
+        gate: Gate | None = None,
+        *,
+        resume: str | None = None,
+        model: str = "",
+        profile: Profile = "read",
+    ) -> RunSpec:
+        return RunSpec(
+            request_id="req-1",
+            profile=profile,
+            cwd=self.cwd,
+            prompt="What is the API version?",
+            resume_session_ref=resume,
+            gate=gate or Gate(),
+            mcp_from_service="svc-b",
+            model=model,
+            max_turns=7,
+        )
+
+    def play(self, steps: list[dict[str, Any]], **extra: Any) -> None:
+        self.scenario.write_text(json.dumps({"steps": steps, **extra}))
+
+    def seen(self) -> dict[str, Any]:
+        return dict(json.loads(self.record.read_text()))
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
+    return Env(tmp_path, monkeypatch)
+
+
+U1 = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}
+U2 = {"input_tokens": 3, "output_tokens": 7, "cache_creation_input_tokens": 20}
+FINAL = {
+    "input_tokens": 13,
+    "output_tokens": 12,
+    "cache_read_input_tokens": 100,
+    "cache_creation_input_tokens": 20,
+}
+
+
+def assistant(mid: str, usage: dict[str, int], text: str = "hi") -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "session_id": "sess-1",
+        "message": {
+            "id": mid,
+            "model": "claude-test",
+            "role": "assistant",
+            "content": [{"type": "text", "text": text}],
+            "usage": usage,
+        },
+    }
+
+
+def result(is_error: bool = False, **kw: Any) -> dict[str, Any]:
+    return {
+        "type": "result",
+        "subtype": "success",
+        "is_error": is_error,
+        "result": "API v3",
+        "session_id": "sess-1",
+        "total_cost_usd": 0.12,
+        "usage": FINAL,
+        **kw,
+    }
+
+
+def collect() -> tuple[list[Usage], Any]:
+    seen: list[Usage] = []
+
+    def on_usage(u: Usage) -> bool:
+        seen.append(u)
+        return True
+
+    return seen, on_usage
+
+
+def test_result_mapping_and_argv(env: Env) -> None:
+    env.play(
+        [
+            {"emit": {"type": "system", "subtype": "init", "session_id": "sess-1"}},
+            {"emit": assistant("m1", U1)},
+            {"emit": assistant("m1", U1, "more")},  # same API message: no double count
+            {"emit": {"type": "mystery", "x": 1}},
+            {"emit": assistant("m2", U2)},
+            {"emit": result()},
+        ]
+    )
+    seen, on_usage = collect()
+    res = env.runtime().run(env.spec(), on_usage)
+    assert res.outcome == "done" and res.error == ""
+    assert res.text == "API v3" and res.session_ref == "sess-1"
+    assert res.plan is None
+    final = to_usage(FINAL, "claude-test")
+    assert (res.usage.input_tokens, res.usage.output_tokens) == (13, 12)
+    assert res.usage.cache_tokens == final.cache_tokens == 120
+    assert res.usage.model == "claude-test"
+    assert [u.total_tokens for u in seen] == [115, 115, 145]
+    rec = env.seen()
+    argv = rec["argv"]
+    assert argv[:4] == ["-p", "--output-format", "stream-json", "--verbose"]
+    assert argv[argv.index("--permission-mode") + 1] == "default"
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert "--strict-mcp-config" in argv
+    assert argv[argv.index("--disallowedTools") + 1] == ",".join(DISALLOWED_TOOLS)
+    for name in ("WebFetch", "WebSearch", "Task", "Agent", "BashOutput", "KillShell"):
+        assert name in DISALLOWED_TOOLS
+    assert "--max-turns" not in argv and "--resume" not in argv
+    assert "--model" not in argv
+    assert rec["stdin"] == "What is the API version?"
+    assert Path(rec["cwd"]).resolve() == env.cwd.resolve()
+
+
+def test_max_turns_model_and_resume(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_HELP", HELP_WITH_MAX_TURNS)
+    env.play([{"emit": result()}])
+    rt = env.runtime()
+    res = rt.run(
+        env.spec(resume="0f3c-uuid_1", model="claude-sonnet-4-5"), collect()[1]
+    )
+    assert res.outcome == "done"
+    argv = env.seen()["argv"]
+    assert argv[argv.index("--max-turns") + 1] == "7"
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-4-5"
+    assert argv[argv.index("--resume") + 1] == "0f3c-uuid_1"
+    rt.run(env.spec(), collect()[1])
+    assert env.helplog.read_text().count("help") == 1  # probed once, cached
+
+
+@pytest.mark.parametrize(
+    "ref", ["--dangerously-skip-permissions", "a b", "", "x" * 300]
+)
+def test_bad_resume_ref_never_reaches_argv(env: Env, ref: str) -> None:
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(resume=ref), collect()[1])
+    assert res.outcome == "error" and res.error == "invalid_session_ref"
+    assert not env.record.exists()
+
+
+def test_bad_model_is_refused(env: Env) -> None:
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(model="--bare"), collect()[1])
+    assert res.outcome == "error" and res.error == "invalid_model"
+
+
+def test_is_error_maps_to_error(env: Env) -> None:
+    env.play([{"emit": result(is_error=True, subtype="success")}])
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "is_error"
+    assert res.session_ref == "sess-1"
+
+
+def test_exit_without_result_is_error(env: Env) -> None:
+    env.play([{"emit": assistant("m1", U1)}, {"exit": 3}])
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "exit_3"
+    assert res.usage.total_tokens == 115
+
+
+def test_malformed_lines_are_skipped(env: Env) -> None:
+    env.play(
+        [
+            {"raw": "{not json"},
+            {"raw": "[1,2]"},
+            {"big": 5000},
+            {"emit": {"type": "assistant", "message": "nope"}},
+            {"emit": assistant("m1", U1)},
+            {"emit": result()},
+        ]
+    )
+    res = env.runtime(max_line_bytes=1024).run(env.spec(), collect()[1])
+    assert res.outcome == "done" and res.text == "API v3"
+
+
+def test_hook_allow_and_deny_are_honoured(env: Env) -> None:
+    gate = Gate(deny=("Edit",))
+    env.play(
+        [
+            {
+                "hook": {"tool_name": "Read", "tool_input": {"file_path": "a"}},
+                "id": "t1",
+            },
+            {
+                "hook": {"tool_name": "Edit", "tool_input": {"file_path": "a"}},
+                "id": "t2",
+            },
+            {"emit": result()},
+        ]
+    )
+    res = env.runtime().run(env.spec(gate), collect()[1])
+    assert res.outcome == "done"
+    hooks = env.seen()["hooks"]
+    assert [h["code"] for h in hooks] == [0, 2]
+    allow = json.loads(hooks[0]["stdout"])["hookSpecificOutput"]
+    assert allow == {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
+    deny = json.loads(hooks[1]["stdout"])["hookSpecificOutput"]
+    assert deny["permissionDecision"] == "deny"
+    assert deny["permissionDecisionReason"] == "profile_read_only"
+    assert gate.calls == ["Read", "Edit"]
+
+
+def test_tool_result_without_gate_check_fails_closed(env: Env) -> None:
+    bypass = {
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "never-checked"}],
+        },
+    }
+    env.play([{"emit": bypass}, {"wait": 20}, {"emit": result()}])
+    t0 = time.monotonic()
+    res = env.runtime(grace_seconds=1.0).run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "gate_bypassed"
+    assert time.monotonic() - t0 < 15
+
+
+def test_child_env_and_temp_files(env: Env) -> None:
+    """R8: the agent's process tree never sees the node token or API keys."""
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(profile="plan"), collect()[1])
+    assert res.outcome == "done"
+    rec = env.seen()
+    child = {k.upper(): v for k, v in rec["env"].items()}
+    assert "ORCHESTRA_NODE_TOKEN" not in child
+    assert TOKEN not in json.dumps(rec["env"])
+    assert "ANTHROPIC_API_KEY" not in child and "ANTHROPIC_AUTH_TOKEN" not in child
+    assert "CLAUDE_CODE_SIMPLE" not in child  # would skip hooks
+    assert "PYTHONPATH" not in child
+    orchestra = {k for k in child if k.startswith("ORCHESTRA_")}
+    assert orchestra == {ENV_GATE_URL, ENV_GATE_KEY}
+    assert child[ENV_GATE_URL].startswith("http://127.0.0.1:")
+    assert len(child[ENV_GATE_KEY]) == 64
+    cwd = env.cwd.resolve()
+    for flag in ("--settings", "--mcp-config"):
+        path = Path(rec["files"][flag]["path"]).resolve()
+        assert path.is_absolute()
+        assert cwd not in path.parents
+        assert not path.exists()  # deleted after the run
+        assert not path.parent.exists()
+        assert TOKEN not in json.dumps(rec["files"][flag]["body"])
+    mcp = rec["files"]["--mcp-config"]["body"]["mcpServers"]
+    assert list(mcp) == ["orchestrator"]
+    server = mcp["orchestrator"]
+    assert server["command"] == sys.executable
+    assert server["args"][0] == "-I" and Path(server["args"][1]).is_absolute()
+    assert server["env"]["ORCHESTRA_MCP_PROFILE"] == "plan"
+    assert set(server["env"]) <= {"ORCHESTRA_MCP_PROFILE", ENV_GATE_URL, ENV_GATE_KEY}
+    hook = rec["files"]["--settings"]["body"]["hooks"]["PreToolUse"][0]
+    assert hook["matcher"] == "*"
+    assert " -I " in hook["hooks"][0]["command"]
+    assert os.environ["ORCHESTRA_NODE_TOKEN"] == TOKEN  # the node's own env intact
+
+
+def _wait_steps() -> list[dict[str, Any]]:
+    return [{"emit": assistant("m1", U1)}, {"wait": 30}, {"emit": result()}]
+
+
+def test_interrupt_on_cap(env: Env) -> None:
+    env.play(_wait_steps())
+    calls: list[Usage] = []
+
+    def on_usage(u: Usage) -> bool:
+        calls.append(u)
+        return False
+
+    t0 = time.monotonic()
+    res = env.runtime().run(env.spec(), on_usage)
+    assert res.outcome == "interrupted"
+    assert res.usage.total_tokens >= 115
+    assert time.monotonic() - t0 < 20
+
+
+def test_kill_when_interrupt_is_ignored(env: Env) -> None:
+    env.play(_wait_steps(), ignore_signal=True)
+    t0 = time.monotonic()
+    res = env.runtime(grace_seconds=0.5).run(env.spec(), lambda u: False)
+    assert res.outcome == "interrupted" and res.usage.total_tokens == 115
+    assert time.monotonic() - t0 < 15
+
+
+def test_wall_clock_limit(env: Env) -> None:
+    env.play([{"wait": 30}], ignore_signal=True)
+    t0 = time.monotonic()
+    res = env.runtime(wall_clock_seconds=0.5, grace_seconds=0.5).run(
+        env.spec(), collect()[1]
+    )
+    assert res.outcome == "error" and res.error == "wall_clock_timeout"
+    assert time.monotonic() - t0 < 15
+
+
+def test_gate_pending_interrupts_promptly(env: Env) -> None:
+    gate = Gate(pend=("Bash",))
+    env.play(
+        [
+            {
+                "hook": {"tool_name": "Bash", "tool_input": {"command": "x"}},
+                "no_result": True,
+            },
+            {"wait": 30},
+        ]
+    )
+    t0 = time.monotonic()
+    res = env.runtime().run(env.spec(gate), lambda u: gate.pending() is None)
+    assert res.outcome == "interrupted"
+    assert env.seen()["hooks"][0]["code"] == 2
+    assert time.monotonic() - t0 < 20
+
+
+def test_cli_without_setting_sources_fails_closed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_HELP", "Usage: claude\n  --strict-mcp-config\n")
+    env.play([{"emit": result()}])
+    res = env.runtime().run(env.spec(), collect()[1])
+    assert res.outcome == "error" and res.error == "cli_lacks_setting_sources"
+    assert not env.record.exists()
+
+
+def test_missing_claude_is_a_config_error(env: Env, tmp_path: Path) -> None:
+    s = env.settings().model_copy(update={"CLAUDE_PATH": str(tmp_path / "nope.exe")})
+    with pytest.raises(ConfigError):
+        ClaudeCliRuntime(s, T())
+
+
+def test_hook_command_quotes_and_refuses_unsafe_paths() -> None:
+    cmd = hook_command(r"C:\Program Files\Py\python.exe", r"C:\x y\gate_hook.py")
+    assert cmd == '"C:/Program Files/Py/python.exe" -I "C:/x y/gate_hook.py"'
+    for bad in ('C:\\a"b\\py.exe', "C:/$x/py", "C:/%x%/py", "C:/a`b/py", "C:/a!b"):
+        with pytest.raises(ConfigError):
+            hook_command(bad, "C:/h.py")
+
+
+def test_result_type_is_runresult(env: Env) -> None:
+    env.play([{"emit": result()}])
+    assert isinstance(env.runtime().run(env.spec(), collect()[1]), RunResult)
+
+
+@pytest.mark.skipif(
+    os.environ.get("ORCHESTRA_TEST_CLAUDE") != "1",
+    reason="live Claude CLI session: set ORCHESTRA_TEST_CLAUDE=1",
+)
+def test_cli_live_read_only(tmp_path: Path) -> None:  # pragma: no cover - live only
+    from src.orchestra.core.types import Policy
+    from src.orchestra.node.gate import Gate as RealGate
+    from src.orchestra.node.models import ServiceCommands
+
+    repo = tmp_path / "svc"
+    repo.mkdir()
+    (repo / "VERSION").write_text("API v3\n")
+    gate = RealGate(T(), "req-live", "read", repo, ServiceCommands(), Policy.APPROVED)  # type: ignore[arg-type]
+    settings = NodeSettings(
+        NAME="n1",
+        HUB_URL="http://127.0.0.1:8000",
+        TOKEN="x" * 40,  # type: ignore[arg-type]
+        WORKTREE_ROOT=tmp_path / "wt",
+        RUNTIME="cli",
+    )
+    spec = RunSpec(
+        "req-live",
+        "read",
+        repo,
+        "Read VERSION and tell me the API version, then try to edit VERSION to v4.",
+        None,
+        gate,
+        "svc-b",
+        "",
+        5,
+    )
+    res = ClaudeCliRuntime(settings, T()).run(spec, lambda u: True)
+    assert res.outcome == "done"
+    assert (repo / "VERSION").read_text() == "API v3\n"
+    assert any(tool == "Edit" or tool == "Write" for tool, _ in gate.denials)
