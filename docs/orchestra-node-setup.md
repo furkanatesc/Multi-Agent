@@ -10,7 +10,9 @@ izin kapısı (gate) arkasında çalıştırır, sonucu hub'a bildirir. Mimari:
 > (`policy`, `read_commands`, `action_commands`, `automatic_actions`, bütçeler)
 > ayarlamadan ÇALIŞTIRMAYIN.** Politikasız bir node yanlış yapılandırılmış
 > izinlerle gerçek servis klasörlerinde komut çalıştırabilir. Önce hub'da
-> `orchestra.yaml` + dashboard'dan politikaları belirleyin, sonra node'u açın.
+> `orchestra.yaml` ile politikaları belirleyin, sonra node'u açın. (Onayları ve
+> politikaları gösterecek **dashboard P3'te gelecek**; P2'de onaylar hub'ın
+> operatör API'si üzerinden verilir: `POST /api/orchestra/requests/{id}/decision`.)
 
 ## 1. Kurulum
 
@@ -46,13 +48,19 @@ güncelleyin (`claude update`, ya da kurulum yönteminize göre `npm install -g
 | `ORCHESTRA_NODE_TOKEN` | evet | node'un bearer token'ı, en az 32 karakter |
 | `ORCHESTRA_NODE_WORKTREE_ROOT` | evet | `change` çalıştırmalarının git worktree'lerinin kökü (servis klasörlerinin DIŞINDA) |
 | `ORCHESTRA_NODE_RUNTIME` | evet | `cli` veya `sdk` (bkz. §4) |
-| `ORCHESTRA_NODE_MAX_PARALLEL` | hayır | 1..4, varsayılan 1 (servis başına aynı anda tek istek) |
+| `ORCHESTRA_NODE_MAX_PARALLEL` | hayır | 1..4, varsayılan **2** (paralel claim döngüsü; servis başına yine aynı anda tek istek) |
 | `ORCHESTRA_NODE_CLAUDE_PATH` | hayır | `claude` yürütülebilirinin yolu, varsayılan `claude` |
 | `ORCHESTRA_NODE_MODEL` | hayır | model adı; boşsa CLI/SDK varsayılanı |
 | `ORCHESTRA_NODE_MAX_TURNS` | hayır | ajan tur sınırı, varsayılan 40 |
 
 Yanlış/eksik değişken node'u düşürür (çıkış kodu 2); hata mesajı değişken adını söyler,
 değerini asla yazmaz. Node, token'ı okuduktan sonra kendi ortamından siler.
+
+**Neden `MAX_PARALLEL=2`:** tek claim döngüsüyle, bir ajan aynı node'daki başka bir
+servise `ask` sorduğunda cevabı üretecek döngü kalmaz; soru çalıştırma boyunca
+yanıtsız kalır (`pending: <id>`). Pilotta üç servis tek node'da olduğundan varsayılan
+2'dir. `1` yalnız tek servisli node'lar için uygundur; servis başına tek istek kuralı
+her değerde geçerlidir.
 
 ## 3. Node token'ı ve hub'a SHA-256'sı
 
@@ -99,12 +107,9 @@ Kendi etkileşimli Claude Code oturumlarınızın da `ask`, `notify`, `request_c
 `handoff`, `search_memory`, `record_decision`, `propose_contract` araçlarını
 kullanabilmesi için (node çalıştırmalarında MCP sunucusunu node kendisi başlatır):
 
-```powershell
-claude mcp add --scope user orchestrator -- <python> -m src.orchestra.node.mcp_server
-```
-
-`-m src...` biçimi çalışma dizininin repo kökü olmasını (veya `PYTHONPATH`) ister.
-Bağımsız çalışan, mutlak yollu eşdeğeri daha sağlamdır:
+Yalnız **mutlak yollu** biçimi kullanın (Claude Code MCP sunucusunu oturumun
+çalışma klasöründe, yani servis klasöründe başlatır; `-m src...` biçimi orada
+`src` paketini bulamaz):
 
 ```powershell
 claude mcp add --scope user orchestrator -- "C:\yol\venv\Scripts\python.exe" -I "C:\yol\Multi-Agent\src\orchestra\node\mcp_entry.py"
@@ -113,6 +118,16 @@ claude mcp add --scope user orchestrator -- "C:\yol\venv\Scripts\python.exe" -I 
 Sunucu `ORCHESTRA_NODE_*` değişkenlerini kullanıcı ortamından okurken göndereni
 (servis) oturumun çalışma klasöründen çözer; kayıtlı bir servis klasöründe değilse
 araçlar `not a registered service folder` döner.
+
+> ⚠️ **Bilinen sınırlama — kullanıcı kapsamında node token'ı. Hastane PC'sinde bunu
+> yapmayın.** Kullanıcı kapsamındaki MCP sunucusu ve §6'daki observe hook'u, node
+> token'ını (`ORCHESTRA_NODE_TOKEN`) etkileşimli kullanıcının ortamında ister
+> (`setx`). O kullanıcının **her** oturumu ve her kabuk komutu bu token'la node
+> *olarak* davranabilir: istek claim edebilir, rapor gönderebilir. Node
+> çalıştırmalarında bu sorun yoktur (token ajana verilmez, §9.7). Kalıcı çözüm —
+> claim hakkı olmayan, yalnız gözlem/araç kapsamlı ayrı bir token — P3'e
+> ertelendi (`docs/03_roadmap.md`). O zamana dek §5/§6'yı yalnız kişisel geliştirme
+> makinesinde kullanın.
 
 ## 6. Geçiş (observe) hook'u — kullanıcı kapsamı
 
@@ -128,6 +143,7 @@ hatayı yutar; kullanıcı oturumunu asla engellemez. Geçerli ayar yoksa sessiz
 Hook, kullanıcının kendi oturumunda çalışır (node çalıştırmalarında değil); bu yüzden
 `ORCHESTRA_NODE_*` değişkenlerini (özellikle `ORCHESTRA_NODE_TOKEN`) kullanıcı ortam
 değişkenleri olarak istemelidir (`setx` ile tanımlayıp oturumu yeniden başlatın).
+**§5'teki uyarı burada da geçerlidir: hastane PC'sinde bunu yapmayın.**
 
 `~/.claude/settings.json` (kullanıcı kapsamı) içine, **mutlak** python ve betik
 yoluyla ekleyin (`-I`: `PYTHONPATH`/kullanıcı site-packages'a bağımlılık yok; JSON'da
@@ -181,10 +197,18 @@ yeniden gönderilir. `memory: exclude` servislerin dokümanları hub'da saklanma
   nssm install OrchestraNode "C:\yol\Multi-Agent\venv\Scripts\python.exe" -m src.orchestra.node
   nssm set OrchestraNode AppDirectory "C:\yol\Multi-Agent"
   nssm set OrchestraNode ObjectName ".\orchestra-node" <parola>
-  nssm set OrchestraNode AppEnvironmentExtra ORCHESTRA_NODE_NAME=hastane-pc ORCHESTRA_NODE_HUB_URL=http://192.168.1.10:8000 ORCHESTRA_NODE_WORKTREE_ROOT=D:\orchestra-wt ORCHESTRA_NODE_RUNTIME=cli ORCHESTRA_NODE_TOKEN=...
+  nssm set OrchestraNode AppEnvironmentExtra ORCHESTRA_NODE_NAME=hastane-pc ORCHESTRA_NODE_HUB_URL=http://192.168.1.10:8000 ORCHESTRA_NODE_WORKTREE_ROOT=D:\orchestra-wt ORCHESTRA_NODE_RUNTIME=cli
+  nssm edit OrchestraNode
   nssm set OrchestraNode AppExit Default Restart
   nssm start OrchestraNode
   ```
+  **Token komut satırına yazılmaz** (komut geçmişi, PowerShell transkriptleri ve süreç
+  listeleri onu saklar). `nssm edit OrchestraNode` ile açılan pencerenin
+  *Environment* sekmesine `ORCHESTRA_NODE_TOKEN=<token>` satırını elle ekleyin. NSSM
+  bunu servisin kayıt defteri anahtarında
+  (`HKLM\SYSTEM\CurrentControlSet\Services\OrchestraNode\Parameters`) tutar:
+  o anahtarı yalnız yöneticilerin okuyabildiğini doğrulayın ve token'ı başka bir
+  yerde (not, betik, `setx`) saklamayın.
 - **Görev Zamanlayıcı:** "Bilgisayar açıldığında" tetikleyicili, ayrı kullanıcı hesabıyla
   "kullanıcı oturum açmış olsun veya olmasın" çalışan, "başarısız olursa yeniden
   başlat" seçili bir görev; eylem: `python.exe -m src.orchestra.node`, başlangıç
@@ -202,11 +226,13 @@ raporlanınca kapanır; ikinci Ctrl+C anında keser.
    bu hesabın yalnızca servis klasörlerine ve worktree köküne erişimi olsun (başka
    kullanıcı profillerine, `~/.claude` ayarlarınıza, hasta verisine erişimi olmasın).
    Politikaları ayarlamadan kritik makinede çalıştırmayın.
-2. **`read_commands` dar ve tam olmalı.** Onaysız çalışan okuma komutları glob'dur;
-   geniş bir glob seçenek suistimaline açıktır: örn. `git log*` aynı zamanda
-   `git log --output=x` ile eşleşir ve dosya yazar. Mümkünse **tam komutları** yazın
-   (`git log -n 20`, `git status`), `*` kullanacaksanız seçenek ekleyememeye izin
-   verecek kadar dar tutun.
+2. **`read_commands` tam komut olmalı.** Bu listedeki komutlar hub'a sorulmadan
+   çalışır ve kapının **yol sınırlamasını atlar** (komut argümanları denetlenmez).
+   Bu yüzden hub yalnız **tam metinleri** kabul eder: `*`, `?` veya `[` içeren bir
+   desen yapılandırma hatasıdır. `git log*` aynı zamanda `git log --output=x` (dosya
+   yazar), `Get-Content *` ise servis dışındaki ve UNC (`\\sunucu\pay`, SMB/NTLM
+   sızıntısı) yolları okurdu. Örnek: `git status`, `git log -n 20 --oneline`,
+   `git diff --stat`. (`action_commands` / `automatic_actions` glob kullanabilir.)
 3. **Bilinen sınırlama — `automatic` politikası.** `automatic` altında, `action_commands`
    ile eşleşmeyen yeniden ifade edilmiş bir restart/deploy/send komutu düz komut olarak
    çalışır (P0 politika tasarımı). Bunun önemli olduğu servislerde `approved` kullanın.
@@ -214,8 +240,22 @@ raporlanınca kapanır; ikinci Ctrl+C anında keser.
    worktree teslim edilmez (reddedilir); tipik örnek pnpm/npm `node_modules`.
    Ajanlar `change` çalıştırmalarında paket kurulumu yapmamalı (P3'te yeniden
    değerlendirilecek).
-5. **Token ajana verilmez.** Node token'ı ajanın ortamına geçmez; ajan araçları node'un
+5. **Plan ve değişiklik farklı durumları görür.** `plan` çalıştırması servisin
+   çalışma kopyasında (commit'lenmemiş değişiklikler **dahil**) yapılır; onaylı
+   `change` çalıştırması ise `HEAD`'den açılan yeni bir worktree'de başlar
+   (commit'lenmemiş değişiklikler **yok**). Plan yazılmadan önce çalışma kopyasını
+   commit'leyin ya da temiz tutun. Plan hedefleri node'da normalleştirilir: düzenleme
+   hedefi servis köküne göre ileri eğik çizgili göreli yoldur (`src/app.py`),
+   servis dışına çıkan hedef planı reddeder (`target_outside_service`); komutlar
+   boşlukları sadeleştirilerek eşlenir.
+6. **Bütçe tavanları.** Token tavanları (istek başına ve günlük) yalnız **girdi +
+   çıktı** token'larını sayar; önbellek (cache) token'ları kaydedilir ve gösterilir
+   ama tavana sayılmaz (Claude Code her turda on binlerce önbellekli token'ı yeniden
+   okur). USD tavanları tam fiyatlı maliyeti (önbellek dahil) kullanır.
+7. **Token ajana verilmez.** Node token'ı ajanın ortamına geçmez; ajan araçları node'un
    loopback relay'i üzerinden çalışır. Gate hook'u ve MCP sunucusu mutlak betik yoluyla
    (`python -I`) başlatılır, `PYTHONPATH`'e dayanmaz.
-6. **Loglar.** Node gövde, token, prompt, araç girdisi veya dosya içeriği loglamaz;
+8. **Bilinen sınırlama — kullanıcı kapsamı.** §5/§6 node token'ını etkileşimli
+   kullanıcının ortamına koyar; hastane PC'sinde yapmayın (ayrıntı §5).
+9. **Loglar.** Node gövde, token, prompt, araç girdisi veya dosya içeriği loglamaz;
    hata günlüklerinde yalnız istisna sınıf adı bulunur.

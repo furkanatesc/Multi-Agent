@@ -539,8 +539,19 @@ Controller rulings made during execution that changed the plan above:
 - Gate: glob braces and unsafe command characters are refused.
 - Task 9: the hub's `GET /services` also returns `docs` globs for the node's own services (the doc watcher needs them); foreign services get `[]`.
 
+Final whole-branch review (binding rulings, applied in one wave):
+
+- **C1:** the node normalises plan targets in `submit_plan` (`gate.normalize_plan`, shared by the gate server's `/plan`, the SDK sink and the runner as backstop): EDIT → POSIX path relative to the planning cwd via the gate's containment rules (outside cwd / UNC / device / unsafe chars → `error: target_outside_service: <i>`); command targets → `normalize_command`. Covered end to end by `tests/orchestra/node/test_e2e_hub_node.py` (real hub router → `HttpNodeTransport` → `Runner` → `make_gate`).
+- **I1:** agent sessions are keyed by `(service, request_id)` (migration 004 edited in place, unreleased; `''` = the service's current session). The port is now `get(service, request_id=None)`. A fresh change claim that finds a kept worktree reuses it with a fresh prompt.
+- **I2:** default `MAX_PARALLEL = 2` (a same-node `ask` needs a second claim loop).
+- **I3:** token caps (per request and daily) count `Usage.capped_tokens` = input + output; cache tokens are recorded and shown, not capped. USD caps unchanged.
+- **I4:** `read_commands` must be exact strings (the hub config refuses `*`, `?`, `[`): they bypass path containment. `action_commands` / `automatic_actions` keep globs. Two nodes may not share a `token_sha256`.
+- **I5 (deferred, documented):** the user-scope MCP server and observe hook need the node token in the interactive user's environment; documented as a known limitation ("hastane PC'sinde bunu yapmayın"). Follow-on below.
+- Minors: hub `authorize`/check timeout below the hook budget; a lease renewal `retry` is transient; ask/notify keys include `context` and, without a parent, a per-process nonce; the worktree sweep skips links and re-checks before removal; `orchestra.job_unavailable` warning; hook/MCP entry points never configure stdout logging under `python -I`.
+
 ## Follow-on (not in this plan)
 
+- **Scoped observer token (no claim rights)** for the user-scope MCP server and observe hook (final review I5), so an interactive session no longer holds a token that can act as the node.
 - **P3 Dashboard:**
   - services map (EVA-UI Logic Flow), conversations and trace;
   - approvals for plans, actions and contracts, including the resumed-run view;

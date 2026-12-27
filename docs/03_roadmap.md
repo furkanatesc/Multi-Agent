@@ -342,6 +342,10 @@ Multi-Agent/
 | P3 Dashboard | Servis haritası, konuşma/trace, onaylar, politika, kullanım, hafıza araması (EVA-UI `modern`) | ⏳ Planlı |
 | P4 Pilot | Argus, YasamBildirim, YasamPanel (hastane PC'si); sonra Linux-Server ve pano repoları | ⏳ Planlı |
 
+**P3 notları (P2 final review'dan ertelenenler):**
+- **Kapsamlı gözlemci token'ı (claim hakkı yok):** kullanıcı kapsamındaki MCP sunucusu ve observe hook'u bugün node token'ını etkileşimli kullanıcının ortamında ister; o kullanıcının her oturumu node gibi davranabilir. P3: yalnız gözlem/araç kapsamlı, `claim`/rapor hakkı olmayan ayrı token. O zamana dek hastane PC'sinde kullanıcı kapsamı kurulmaz (`docs/orchestra-node-setup.md` §5).
+- `automatic` politikada yeniden ifade edilmiş restart/deploy/send komutları düz komut olarak çalışır; `node_modules` gibi link içeren worktree'ler teslim edilmez; R2 reddi isteğin tamamını reddeder — P3'te yeniden değerlendirilecek.
+
 ---
 
 ## 8. Risk Analizi & Azaltma Stratejileri
