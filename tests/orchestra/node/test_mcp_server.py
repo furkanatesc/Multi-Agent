@@ -107,7 +107,8 @@ def test_submit_plan_exposure_gate() -> None:
     assert not _plan_enabled({**base, ENV_GATE_URL: "http://example.com:5555"})
     assert not _plan_enabled({**base, ENV_GATE_URL: "http://127.evil.example:5555"})
     assert not _plan_enabled({**base, ENV_GATE_URL: "http://10.0.0.5:5555"})
-    assert _plan_enabled({**base, ENV_GATE_URL: "http://localhost:1"})
+    # run mode accepts only loopback IP literals (a hosts file could move localhost)
+    assert not _plan_enabled({**base, ENV_GATE_URL: "http://localhost:1"})
     assert _plan_enabled({**base, ENV_GATE_URL: "http://[::1]:1"})
 
 

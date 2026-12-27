@@ -14,7 +14,7 @@ import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Protocol
 
 from src.orchestra.core.types import PlanStep, RequestKind, RequestStatus, StepCategory
 from src.orchestra.node.models import ServiceInfo
@@ -306,30 +306,77 @@ class OrchestratorTools:
             return _hub_error(exc)
         return f"contract {c.id} v{c.version} {c.status}"
 
-    def submit_plan(self, steps: Sequence[Mapping[str, str]], risk_notes: str) -> str:
-        if self._sink is None:
-            return _err("plan_not_available")
-        if not steps:
-            return _err("empty")
-        if len(steps) > MAX_PLAN_STEPS:
-            return _err("too_many_steps")
-        if len(risk_notes) > MAX_TEXT:
-            return _err("too_long")
-        parsed: list[PlanStep] = []
-        for s in steps:
-            try:
-                cat = StepCategory(str(s.get("category", "")))
-            except ValueError:
-                return _err("unknown_category")
-            target = str(s.get("target", ""))
-            detail = str(s.get("detail", ""))
-            if not target.strip():
-                return _err("empty_target")
-            if len(target) > MAX_TEXT or len(detail) > MAX_TEXT:
-                return _err("too_long")
-            parsed.append(PlanStep(cat, target, detail))
+    def submit_plan(
+        self, steps: Sequence[Mapping[str, object]], risk_notes: str
+    ) -> str:
+        return submit_plan_to(self._sink, steps, risk_notes)
+
+
+def parse_plan(
+    steps: Sequence[Mapping[str, object]], risk_notes: str
+) -> tuple[PlanStep, ...] | str:
+    """The plan steps, or an ``error: <code>`` string. Inputs are untrusted."""
+    if not steps:
+        return _err("empty")
+    if len(steps) > MAX_PLAN_STEPS:
+        return _err("too_many_steps")
+    if len(risk_notes) > MAX_TEXT:
+        return _err("too_long")
+    parsed: list[PlanStep] = []
+    for s in steps:
         try:
-            self._sink(tuple(parsed), risk_notes)
-        except Exception as exc:  # noqa: BLE001 - class name only, never content
-            return _err(f"plan_failed_{type(exc).__name__}")
-        return f"plan submitted ({len(parsed)} steps)"
+            cat = StepCategory(str(s.get("category", "")))
+        except ValueError:
+            return _err("unknown_category")
+        target = str(s.get("target", ""))
+        detail = str(s.get("detail", ""))
+        if not target.strip():
+            return _err("empty_target")
+        if len(target) > MAX_TEXT or len(detail) > MAX_TEXT:
+            return _err("too_long")
+        parsed.append(PlanStep(cat, target, detail))
+    return tuple(parsed)
+
+
+def submit_plan_to(
+    sink: PlanSink | None, steps: Sequence[Mapping[str, object]], risk_notes: str
+) -> str:
+    """``submit_plan`` over `sink` (None: the tool is not available)."""
+    if sink is None:
+        return _err("plan_not_available")
+    parsed = parse_plan(steps, risk_notes)
+    if isinstance(parsed, str):
+        return parsed
+    try:
+        sink(parsed, risk_notes)
+    except Exception as exc:  # noqa: BLE001 - class name only, never content
+        return _err(f"plan_failed_{type(exc).__name__}")
+    return f"plan submitted ({len(parsed)} steps)"
+
+
+class ToolSurface(Protocol):
+    """What the MCP servers expose: ``OrchestratorTools`` in-process, or
+    ``relay.RelayTools`` in a run's stdio MCP server."""
+
+    @property
+    def plan_enabled(self) -> bool: ...
+
+    def list_services(self) -> str: ...
+
+    def ask(self, service: str, question: str, context: str = "") -> str: ...
+
+    def request_change(self, service: str, task: str, reason: str) -> str: ...
+
+    def notify(self, service: str, message: str) -> str: ...
+
+    def handoff(self, service: str, task: str, summary: str) -> str: ...
+
+    def search_memory(self, query: str, service: str | None = None) -> str: ...
+
+    def record_decision(self, scope: str, text: str) -> str: ...
+
+    def propose_contract(self, parties: Sequence[str], name: str, text: str) -> str: ...
+
+    def submit_plan(
+        self, steps: Sequence[Mapping[str, object]], risk_notes: str
+    ) -> str: ...
