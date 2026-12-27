@@ -10,6 +10,7 @@ logged. Failures come back as short ``error: <code>`` strings.
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
@@ -29,6 +30,8 @@ from src.orchestra.node.ports import (
 MAX_TEXT = 20_000
 POLL_INTERVAL = 2.0
 POLL_TIMEOUT = 120.0
+MAX_PLAN_STEPS = 50
+SERVICES_TTL = 30.0
 NOT_A_SERVICE = "not a registered service folder"
 
 PlanSink = Callable[[tuple[PlanStep, ...], str], None]
@@ -78,8 +81,24 @@ def resolve_service(
     return best[1] if best else None
 
 
-def _key(*fields: str) -> str:
-    return hashlib.sha256("|".join(fields).encode("utf-8")).hexdigest()
+def _ask_key(from_service: str, to: str, question: str, parent: str) -> str:
+    """sha256 of ``from|to|question|parent`` (fixed by ruling). ``context`` is
+    deliberately not part of it."""
+    raw = f"{from_service}|{to}|{question}|{parent}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _fire_key(kind: str, from_service: str, to: str, body: str, parent: str) -> str:
+    """sha256 of the JSON-encoded ``[kind, from, to, body, parent]`` (no
+    ambiguous separators). The same text sent twice to the same service by
+    the same sender under the same parent dedupes to one request; for a
+    standalone session (no parent) that means a repeated identical notify or
+    change is a no-op at the hub, by design."""
+    raw = json.dumps([kind, from_service, to, body, parent], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+FromService = str | Callable[[], str | None] | None
 
 
 class OrchestratorTools:
@@ -90,7 +109,7 @@ class OrchestratorTools:
     def __init__(
         self,
         transport: NodeTransport,
-        from_service: str | None,
+        from_service: FromService,
         parent_id: str | None = None,
         submit_plan_sink: PlanSink | None = None,
         *,
@@ -98,7 +117,10 @@ class OrchestratorTools:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._t = transport
-        self._from = from_service
+        self._from_src = from_service
+        self._from: str | None = from_service if isinstance(from_service, str) else None
+        self._svcs: list[ServiceInfo] | None = None
+        self._svcs_at = 0.0
         self._parent = parent_id
         self._sink = submit_plan_sink
         self._clock = clock
@@ -110,8 +132,29 @@ class OrchestratorTools:
 
     # -- helpers --
 
+    def _services(self) -> list[ServiceInfo]:
+        now = self._clock()
+        if self._svcs is None or now - self._svcs_at >= SERVICES_TTL:
+            self._svcs = self._t.services()
+            self._svcs_at = now
+        return self._svcs
+
     def _known(self) -> set[str]:
-        return {s.name for s in self._t.services()}
+        return {s.name for s in self._services()}
+
+    def _who(self) -> str | None:
+        """Our service name, or an error/refusal string via ``_refusal``.
+        Resolved lazily and retried while unresolved."""
+        if self._from is None and callable(self._from_src):
+            self._from = self._from_src()  # may raise HubError
+        return self._from
+
+    def _gate(self) -> str | None:
+        """None if we may act, else the string every tool must return."""
+        try:
+            return None if self._who() is not None else NOT_A_SERVICE
+        except HubError as exc:
+            return _hub_error(exc)
 
     def _check_texts(self, *texts: str) -> str | None:
         for t in texts:
@@ -121,10 +164,13 @@ class OrchestratorTools:
                 return _err("empty")
         return None
 
-    def _send(self, service: str, kind: RequestKind, body: str, key: str) -> Any:
+    def _send(
+        self, service: str, kind: RequestKind, body: str, key: Callable[[], str]
+    ) -> Any:
         """RequestInfo, or an error string."""
-        if self._from is None:
-            return NOT_A_SERVICE
+        refused = self._gate()
+        if refused:
+            return refused
         bad = self._check_texts(body)
         if bad:
             return bad
@@ -132,7 +178,7 @@ class OrchestratorTools:
             if service not in self._known():
                 return _err("unknown_service")
             return self._t.submit(
-                self._from, service, kind, body, key, parent_id=self._parent
+                self._from or "", service, kind, body, key(), parent_id=self._parent
             )
         except HubError as exc:
             return _hub_error(exc)
@@ -140,30 +186,39 @@ class OrchestratorTools:
     # -- tools --
 
     def list_services(self) -> str:
-        if self._from is None:
-            return NOT_A_SERVICE
+        refused = self._gate()
+        if refused:
+            return refused
         try:
-            svcs = self._t.services()
+            svcs = self._services()
         except HubError as exc:
             return _hub_error(exc)
         return "\n".join(f"{s.name} ({s.node}): {s.description}" for s in svcs)
 
     def ask(self, service: str, question: str, context: str = "") -> str:
+        if not question.strip():
+            return _err("empty")
         if len(context) > MAX_TEXT:
             return _err("too_long")
         body = question if not context.strip() else f"{question}\n\nContext:\n{context}"
-        key = _key(self._from or "", service, question, self._parent or "")
-        info = self._send(service, RequestKind.ASK, body, key)
+        info = self._send(
+            service,
+            RequestKind.ASK,
+            body,
+            lambda: _ask_key(self._from or "", service, question, self._parent or ""),
+        )
         if isinstance(info, str):
             return info
         deadline = self._clock() + POLL_TIMEOUT
         while True:
             try:
                 view = self._t.get_request(info.id)
-            except HubError as exc:
-                return _hub_error(exc)
+            except HubError:
+                return f"pending: {info.id}"
             status = view.request.status
-            if status in _DONE and view.reply_body is not None:
+            if status in _DONE:
+                if view.reply_body is None:
+                    return _err("no_reply")
                 return view.reply_body
             if status in _DEAD:
                 return _err(f"request_{status.value}")
@@ -172,8 +227,14 @@ class OrchestratorTools:
             self._sleep(POLL_INTERVAL)
 
     def _fire(self, service: str, kind: RequestKind, body: str) -> str:
-        key = _key(kind.value, self._from or "", service, body, self._parent or "")
-        info = self._send(service, kind, body, key)
+        info = self._send(
+            service,
+            kind,
+            body,
+            lambda: _fire_key(
+                kind.value, self._from or "", service, body, self._parent or ""
+            ),
+        )
         if isinstance(info, str):
             return info
         return f"{info.id} {info.status.value}"
@@ -196,8 +257,9 @@ class OrchestratorTools:
         )
 
     def search_memory(self, query: str, service: str | None = None) -> str:
-        if self._from is None:
-            return NOT_A_SERVICE
+        refused = self._gate()
+        if refused:
+            return refused
         bad = self._check_texts(query)
         if bad:
             return bad
@@ -214,20 +276,22 @@ class OrchestratorTools:
         )
 
     def record_decision(self, scope: str, text: str) -> str:
-        if self._from is None:
-            return NOT_A_SERVICE
+        refused = self._gate()
+        if refused:
+            return refused
         bad = self._check_texts(scope, text)
         if bad:
             return bad
         try:
-            d = self._t.record_decision(self._from, scope, text)
+            d = self._t.record_decision(self._from or "", scope, text)
         except HubError as exc:
             return _hub_error(exc)
         return f"decision {d.id} recorded"
 
     def propose_contract(self, parties: Sequence[str], name: str, text: str) -> str:
-        if self._from is None:
-            return NOT_A_SERVICE
+        refused = self._gate()
+        if refused:
+            return refused
         bad = self._check_texts(name, text)
         if bad:
             return bad
@@ -237,7 +301,7 @@ class OrchestratorTools:
             known = self._known()
             if any(p not in known for p in parties):
                 return _err("unknown_service")
-            c = self._t.propose_contract(self._from, name, list(parties), text)
+            c = self._t.propose_contract(self._from or "", name, list(parties), text)
         except HubError as exc:
             return _hub_error(exc)
         return f"contract {c.id} v{c.version} {c.status}"
@@ -247,6 +311,8 @@ class OrchestratorTools:
             return _err("plan_not_available")
         if not steps:
             return _err("empty")
+        if len(steps) > MAX_PLAN_STEPS:
+            return _err("too_many_steps")
         if len(risk_notes) > MAX_TEXT:
             return _err("too_long")
         parsed: list[PlanStep] = []

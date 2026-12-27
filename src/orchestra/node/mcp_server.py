@@ -7,13 +7,16 @@ The ``mcp`` package is imported lazily so this module imports without it.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
+import anyio
+import anyio.to_thread
 import httpx
 
 from src.orchestra.core.types import PlanStep
@@ -27,14 +30,13 @@ from src.orchestra.node.gate_protocol import (
     GATE_PLAN_PATH,
     PLAN_PROFILE,
 )
-from src.orchestra.node.ports import HubError
+from src.orchestra.node.ports import NodeTransport
 from src.orchestra.node.settings import ConfigError, load_settings
 from src.orchestra.node.tools import OrchestratorTools, PlanSink, resolve_service
 from src.orchestra.node.transport_http import HttpNodeTransport
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 log = logging.getLogger("orchestra.mcp")
-_LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 
 
 def build_server(tools: OrchestratorTools, fastmcp_cls: Any = None) -> Any:
@@ -48,60 +50,80 @@ def build_server(tools: OrchestratorTools, fastmcp_cls: Any = None) -> Any:
     tool: Callable[[], Callable[[_F], _F]] = server.tool
 
     @tool()
-    def list_services() -> str:
+    async def list_services() -> str:
         """List the services known to the hub, with their node and description."""
-        return tools.list_services()
+        return await anyio.to_thread.run_sync(tools.list_services)
 
     @tool()
-    def ask(service: str, question: str, context: str = "") -> str:
+    async def ask(service: str, question: str, context: str = "") -> str:
         """Ask another service a question and wait for its answer (up to two
         minutes; otherwise 'pending: <request id>')."""
-        return tools.ask(service, question, context)
+        return await anyio.to_thread.run_sync(tools.ask, service, question, context)
 
     @tool()
-    def request_change(service: str, task: str, reason: str) -> str:
+    async def request_change(service: str, task: str, reason: str) -> str:
         """Ask another service to make a code change. Returns the request id."""
-        return tools.request_change(service, task, reason)
+        return await anyio.to_thread.run_sync(
+            tools.request_change, service, task, reason
+        )
 
     @tool()
-    def notify(service: str, message: str) -> str:
+    async def notify(service: str, message: str) -> str:
         """Send another service a one-way notification."""
-        return tools.notify(service, message)
+        return await anyio.to_thread.run_sync(tools.notify, service, message)
 
     @tool()
-    def handoff(service: str, task: str, summary: str) -> str:
+    async def handoff(service: str, task: str, summary: str) -> str:
         """Hand a task over to another service with a summary of the state."""
-        return tools.handoff(service, task, summary)
+        return await anyio.to_thread.run_sync(tools.handoff, service, task, summary)
 
     @tool()
-    def search_memory(query: str, service: str | None = None) -> str:
+    async def search_memory(query: str, service: str | None = None) -> str:
         """Search the shared project memory, optionally of one service."""
-        return tools.search_memory(query, service)
+        return await anyio.to_thread.run_sync(tools.search_memory, query, service)
 
     @tool()
-    def record_decision(scope: str, text: str) -> str:
+    async def record_decision(scope: str, text: str) -> str:
         """Record a lasting decision for a scope."""
-        return tools.record_decision(scope, text)
+        return await anyio.to_thread.run_sync(tools.record_decision, scope, text)
 
     @tool()
-    def propose_contract(parties: list[str], name: str, text: str) -> str:
+    async def propose_contract(parties: list[str], name: str, text: str) -> str:
         """Propose a contract between services; the parties endorse it."""
-        return tools.propose_contract(parties, name, text)
+        return await anyio.to_thread.run_sync(
+            tools.propose_contract, parties, name, text
+        )
 
     if tools.plan_enabled:
 
         @tool()
-        def submit_plan(steps: list[dict[str, str]], risk_notes: str) -> str:
+        async def submit_plan(steps: list[dict[str, str]], risk_notes: str) -> str:
             """Submit the plan: steps with category (edit|command|restart|
             deploy|send), target and detail, plus risk notes."""
-            return tools.submit_plan(steps, risk_notes)
+            return await anyio.to_thread.run_sync(tools.submit_plan, steps, risk_notes)
 
     return server
 
 
-def _gate_sink(url: str, key: str) -> PlanSink | None:
-    host = httpx.URL(url).host
-    if host not in _LOOPBACK and not host.startswith("127."):
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _gate_sink(
+    url: str, key: str, client: httpx.Client | None = None
+) -> PlanSink | None:
+    """A sink POSTing the plan to the loopback gate server; None (submit_plan
+    stays hidden) if the URL is not loopback."""
+    try:
+        host = httpx.URL(url).host
+    except httpx.InvalidURL:
+        host = ""
+    if not _is_loopback(host):
         log.error("gate url is not loopback; submit_plan disabled")
         return None
     endpoint = url.rstrip("/") + GATE_PLAN_PATH
@@ -114,44 +136,56 @@ def _gate_sink(url: str, key: str) -> PlanSink | None:
             ],
             "risk_notes": risk_notes,
         }
-        resp = httpx.post(
-            endpoint,
-            json=body,
-            headers={GATE_KEY_HEADER: key},
-            timeout=10.0,
-            trust_env=False,
-        )
+        headers = {GATE_KEY_HEADER: key}
+        if client is not None:
+            resp = client.post(endpoint, json=body, headers=headers, timeout=10.0)
+        else:
+            resp = httpx.post(
+                endpoint, json=body, headers=headers, timeout=10.0, trust_env=False
+            )
         resp.raise_for_status()
 
     return sink
+
+
+def make_tools(
+    transport: NodeTransport,
+    env: Mapping[str, str],
+    cwd: Path,
+    gate_client: httpx.Client | None = None,
+) -> OrchestratorTools:
+    """The tools for this process: from/parent from env (else the service is
+    resolved from `cwd` on the first call), ``submit_plan`` only in the plan
+    profile with a loopback gate URL and key."""
+    from_service: str | Callable[[], str | None] | None = (
+        env.get(ENV_MCP_FROM_SERVICE) or None
+    )
+    if from_service is None:
+
+        def from_service() -> str | None:
+            return resolve_service(cwd, transport.services())
+
+    sink: PlanSink | None = None
+    url, key = env.get(ENV_GATE_URL), env.get(ENV_GATE_KEY)
+    if url and key and env.get(ENV_MCP_PROFILE) == PLAN_PROFILE:
+        sink = _gate_sink(url, key, gate_client)
+    return OrchestratorTools(
+        transport, from_service, env.get(ENV_MCP_PARENT_ID) or None, sink
+    )
 
 
 def main() -> None:
     logging.basicConfig(
         stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s"
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         settings = load_settings()
     except ConfigError as exc:
         log.error("invalid node configuration: %s", exc)
         raise SystemExit(2) from None
-    transport = HttpNodeTransport(settings)
-    from_service: str | None = os.environ.get(ENV_MCP_FROM_SERVICE) or None
-    if from_service is None:
-        try:
-            from_service = resolve_service(Path.cwd(), transport.services())
-        except HubError as exc:
-            log.error("service lookup failed: %s", type(exc).__name__)
-    if from_service is None:
-        log.warning("not a registered service folder; tools will refuse")
-    parent_id = os.environ.get(ENV_MCP_PARENT_ID) or None
-    sink: PlanSink | None = None
-    url = os.environ.get(ENV_GATE_URL)
-    key = os.environ.get(ENV_GATE_KEY)
-    if url and key and os.environ.get(ENV_MCP_PROFILE) == PLAN_PROFILE:
-        sink = _gate_sink(url, key)
-    server = build_server(OrchestratorTools(transport, from_service, parent_id, sink))
-    server.run()
+    tools = make_tools(HttpNodeTransport(settings), os.environ, Path.cwd())
+    build_server(tools).run()
 
 
 if __name__ == "__main__":

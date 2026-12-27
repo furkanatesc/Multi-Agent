@@ -256,3 +256,108 @@ def test_resolve_case_rules() -> None:
     p = [svc("svc", "/srv/Svc")]
     assert resolve_service("/srv/svc", p, windows=False) is None
     assert resolve_service("/srv/Svc/sub", p, windows=False) == "svc"
+
+
+def test_ask_empty_question_with_context() -> None:
+    t = T()
+    tools, _ = mk(t)
+    assert tools.ask("b", "  ", "lots of context") == "error: empty"
+    assert t.submits == []
+
+
+def test_ask_key_ignores_context() -> None:
+    t = T([RequestStatus.ANSWERED])
+    tools, _ = mk(t)
+    tools.ask("b", "q?", "ctx one")
+    tools.ask("b", "q?", "ctx two")
+    assert t.submits[0]["key"] == t.submits[1]["key"]
+
+
+def test_fire_keys_differ_by_kind_and_are_unambiguous() -> None:
+    t = T()
+    tools, _ = mk(t)
+    tools.notify("b", "same")
+    tools.request_change("b", "same", "same")
+    tools.handoff("b", "same", "same")
+    keys = [s["key"] for s in t.submits]
+    assert len(set(keys)) == 3
+    from src.orchestra.node.tools import _fire_key
+
+    assert _fire_key("notify", "a|b", "c", "x", "") != _fire_key(
+        "notify", "a", "b|c", "x", ""
+    )
+
+
+def test_hub_error_while_polling_is_pending() -> None:
+    class Flaky(T):
+        def get_request(self, request_id: str) -> RequestView:
+            raise HubUnavailable("down")
+
+    tools, _ = mk(Flaky())
+    assert tools.ask("b", "q?") == "pending: r1"
+
+
+def test_answered_without_body_is_error_immediately() -> None:
+    class NoBody(T):
+        def get_request(self, request_id: str) -> RequestView:
+            self.polls += 1
+            info = RequestInfo(
+                request_id, "a", "b", RequestKind.ASK, RequestStatus.ANSWERED, ""
+            )
+            return RequestView(info, None, "")
+
+    t = NoBody()
+    tools, c = mk(t)
+    assert tools.ask("b", "q?") == "error: no_reply"
+    assert t.polls == 1 and c.sleeps == []
+
+
+def test_too_many_plan_steps() -> None:
+    tools, _ = mk(T(), sink=lambda s, n: None)
+    steps = [{"category": "edit", "target": "a"}] * 51
+    assert tools.submit_plan(steps, "n") == "error: too_many_steps"
+
+
+def test_services_cached_for_30s() -> None:
+    class Counting(T):
+        n = 0
+
+        def services(self) -> list[ServiceInfo]:
+            self.n += 1
+            return super().services()
+
+    t = Counting()
+    tools, c = mk(t)
+    tools.notify("b", "1")
+    tools.notify("b", "2")
+    assert t.n == 1
+    c.now += 31
+    tools.notify("b", "3")
+    assert t.n == 2
+
+
+def test_lazy_resolution_hub_down_then_ok_then_no_match() -> None:
+    state: dict[str, Any] = {"exc": HubUnavailable("x"), "result": "a", "calls": 0}
+
+    def resolver() -> str | None:
+        state["calls"] += 1
+        if state["exc"]:
+            raise state["exc"]
+        return state["result"]
+
+    t = T()
+    c = Clock()
+    tools = OrchestratorTools(t, resolver, None, None, clock=c, sleep=c.sleep)
+    assert tools.notify("b", "x") == "error: hub_unavailable"
+    assert tools.list_services() == "error: hub_unavailable"
+    state["exc"] = None
+    assert tools.notify("b", "x") == "r1 queued"
+    n = state["calls"]
+    tools.notify("b", "y")
+    assert state["calls"] == n  # resolved once, cached
+
+
+def test_lazy_resolution_no_match() -> None:
+    c = Clock()
+    tools = OrchestratorTools(T(), lambda: None, None, None, clock=c, sleep=c.sleep)
+    assert tools.notify("b", "x") == NOT_A_SERVICE
