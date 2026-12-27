@@ -1116,16 +1116,45 @@ def test_second_pending_ref_does_not_wipe_the_first(
         json={"step_index": 1, "session_ref": "sess-b"},
     )
     assert resp.status_code == 200, resp.text
-    assert _trace_types(pg_committing_engine, second)[-1] == "agent_session.not_stored"
+    assert "agent_session.not_stored" not in _trace_types(pg_committing_engine, second)
 
-    _operator_decide(hub, first, step_index=1)
     _operator_decide(hub, second, step_index=1)
+    _operator_decide(hub, first, step_index=1)
+    claimed = _claim(client)
+    assert claimed is not None and claimed["request"]["id"] == second
+    assert claimed["resume_session_ref"] == "sess-b"  # each request its own ref
     claimed = _claim(client)
     assert claimed is not None and claimed["request"]["id"] == first
     assert claimed["resume_session_ref"] == "sess-a"
+
+
+@integration
+def test_heartbeat_does_not_touch_a_pending_resume_ref(
+    hub: Hub, client: TestClient
+) -> None:
+    rid = _approved_plan_running(hub, client, "act-hb")
+    resp = client.post(
+        f"{P}/requests/{rid}/action-approval",
+        headers=N1,
+        json={"step_index": 1, "session_ref": "sess-pending"},
+    )
+    assert resp.status_code == 200, resp.text
+    beat = {
+        "service": "svc-c",
+        "runtime": "cli",
+        "session_ref": "s-new",
+        "state": "idle",
+    }
+    resp = client.post(f"{P}/heartbeat", headers=N1, json={"sessions": [beat]})
+    assert resp.status_code == 200, resp.text
+    with hub.read_only() as uow:
+        pending = uow.sessions.get("svc-c", rid)
+        current = uow.sessions.get("svc-c")
+    assert pending is not None and pending.session_ref == "sess-pending"
+    assert current is not None and current.session_ref == "s-new"
+    _operator_decide(hub, rid, step_index=1)
     claimed = _claim(client)
-    assert claimed is not None and claimed["request"]["id"] == second
-    assert claimed["resume_session_ref"] is None  # fresh session (documented)
+    assert claimed is not None and claimed["resume_session_ref"] == "sess-pending"
 
 
 def _billed_tokens(engine: Engine, service: str) -> int:

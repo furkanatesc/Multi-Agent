@@ -1,4 +1,6 @@
-"""Postgres AgentSessionStore on ``orchestra_agent_sessions`` (one row per service)."""
+"""Postgres AgentSessionStore on ``orchestra_agent_sessions``: one row per
+``(service, request_id)``; a service's current session (``request_id=None``)
+is stored with ``request_id = ''`` so the key can be the primary key."""
 
 from __future__ import annotations
 
@@ -14,10 +16,12 @@ from src.orchestra.core.types import (
     AgentSession,
     AgentSessionState,
     NodeName,
+    RequestId,
     ServiceName,
 )
 
 _TABLE = cast(Table, AgentSessionRow.__table__)
+_NO_REQUEST = ""
 
 
 def _values(s: AgentSession) -> dict[str, Any]:
@@ -27,7 +31,7 @@ def _values(s: AgentSession) -> dict[str, Any]:
         "runtime": s.runtime,
         "session_ref": s.session_ref,
         "state": str(s.state),
-        "request_id": s.request_id,
+        "request_id": _NO_REQUEST if s.request_id is None else s.request_id,
         "started_at": s.started_at,
         "last_used_at": s.last_used_at,
         "schema_version": s.schema_version,
@@ -43,7 +47,7 @@ def _from_row(r: AgentSessionRow) -> AgentSession:
         state=AgentSessionState(r.state),
         started_at=utc(r.started_at),
         last_used_at=utc(r.last_used_at),
-        request_id=r.request_id,
+        request_id=r.request_id or None,
         schema_version=r.schema_version,
     )
 
@@ -60,8 +64,12 @@ class PgAgentSessions:
             pg_insert(_TABLE)
             .values(**values)
             .on_conflict_do_update(
-                index_elements=["service"],
-                set_={k: v for k, v in values.items() if k != "service"},
+                index_elements=["service", "request_id"],
+                set_={
+                    k: v
+                    for k, v in values.items()
+                    if k not in ("service", "request_id")
+                },
             )
         )
         self._s.execute(stmt)
@@ -70,15 +78,19 @@ class PgAgentSessions:
         stmt = (
             select(AgentSessionRow)
             .where(AgentSessionRow.node == node)
-            .order_by(AgentSessionRow.service)
+            .order_by(AgentSessionRow.service, AgentSessionRow.request_id)
             .execution_options(populate_existing=True)
         )
         return [_from_row(r) for r in self._s.scalars(stmt)]
 
-    def get(self, service: ServiceName) -> AgentSession | None:
+    def get(
+        self, service: ServiceName, request_id: RequestId | None = None
+    ) -> AgentSession | None:
+        key = _NO_REQUEST if request_id is None else request_id
         stmt = (
             select(AgentSessionRow)
             .where(AgentSessionRow.service == service)
+            .where(AgentSessionRow.request_id == key)
             .execution_options(populate_existing=True)
         )
         row = self._s.scalars(stmt).one_or_none()

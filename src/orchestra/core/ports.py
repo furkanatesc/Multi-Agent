@@ -180,8 +180,15 @@ class UsageLedger(Protocol):
 
 @runtime_checkable
 class AgentSessionStore(Protocol):
-    """One agent session per service."""
+    """Agent sessions keyed by ``(service, request_id)``.
+
+    ``request_id=None`` is the service's current session (heartbeats and
+    escalations report it); a request id holds the resume ref an action
+    approval stored for that very request, so several requests of one
+    service can each wait for their own approval and resume."""
 
     def upsert(self, s: AgentSession) -> None: ...
     def for_node(self, node: NodeName) -> list[AgentSession]: ...
-    def get(self, service: ServiceName) -> AgentSession | None: ...
+    def get(
+        self, service: ServiceName, request_id: RequestId | None = None
+    ) -> AgentSession | None: ...

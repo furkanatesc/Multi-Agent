@@ -212,6 +212,9 @@ class UsageRow(Base):
 
 
 class AgentSessionRow(Base):
+    """One row per (service, request_id); ``''`` is "no request" (the
+    service's current session), a request id holds that request's resume ref."""
+
     __tablename__ = "orchestra_agent_sessions"
 
     service: Mapped[str] = mapped_column(
@@ -221,7 +224,9 @@ class AgentSessionRow(Base):
     runtime: Mapped[str] = mapped_column(String(64), nullable=False)
     session_ref: Mapped[str] = mapped_column(Text, nullable=False)
     state: Mapped[str] = mapped_column(String(32), nullable=False)
-    request_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    request_id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, default="", server_default=""
+    )
     started_at: Mapped[datetime] = mapped_column(_TS, nullable=False)
     last_used_at: Mapped[datetime] = mapped_column(_TS, nullable=False)
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

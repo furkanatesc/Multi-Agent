@@ -34,7 +34,9 @@ read-only):
 
 - kept after an action-approval request (the approved run resumes in the
   same directory, found with ``Worktrees.find``; if it is gone, the resumed
-  claim fails with ``resume_worktree_missing``);
+  claim fails with ``resume_worktree_missing``); a *fresh* change claim of
+  the same request (no resume ref) reuses a kept worktree with a fresh
+  prompt instead of failing on the existing directory;
 - kept after a delivery (removed at review or by the TTL sweep, spec §11) and
   after a delivery error;
 - kept whenever the hub did not accept the final call (stale, unreachable:
@@ -208,6 +210,14 @@ class Runner:
             if found is None:  # never resume the old session in a new cwd
                 raise _ResumeWorktreeMissing
             return found
+        kept = self._worktrees.find(service_path, claim.request_id)
+        if kept is not None:
+            # A fresh claim (no resume ref) of a request whose worktree was
+            # kept after an action approval: reuse it with a fresh prompt.
+            logger.warning(
+                "orchestra.node_worktree_reused", request_id=claim.request_id
+            )
+            return kept
         return self._worktrees.create(service_path, claim.request_id)
 
     def _remember(self, claim: Claim, session_ref: str) -> None:

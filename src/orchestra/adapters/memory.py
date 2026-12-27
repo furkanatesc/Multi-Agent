@@ -262,17 +262,21 @@ class InMemoryUsageLedger:
 
 
 class InMemoryAgentSessions:
+    """Keyed by ``(service, request_id)`` (see ``AgentSessionStore``)."""
+
     def __init__(self) -> None:
-        self._sessions: dict[ServiceName, AgentSession] = {}
+        self._sessions: dict[tuple[ServiceName, RequestId | None], AgentSession] = {}
 
     def upsert(self, s: AgentSession) -> None:
-        self._sessions[s.service] = s
+        self._sessions[(s.service, s.request_id)] = s
 
     def for_node(self, node: NodeName) -> list[AgentSession]:
         return [s for s in self._sessions.values() if s.node == node]
 
-    def get(self, service: ServiceName) -> AgentSession | None:
-        return self._sessions.get(service)
+    def get(
+        self, service: ServiceName, request_id: RequestId | None = None
+    ) -> AgentSession | None:
+        return self._sessions.get((service, request_id))
 
 
 class HashEmbedder:

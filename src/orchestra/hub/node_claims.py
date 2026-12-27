@@ -83,9 +83,10 @@ def _thread(uow: UnitOfWork, req: Request) -> list[ThreadItemOut]:
 
 
 def _resume_ref(uow: UnitOfWork, req: Request) -> str | None:
-    """The session to resume: only one an action-approval stored for this
-    very request (an escalation records its session with no request_id)."""
-    session = uow.sessions.get(req.to_service)
+    """The session to resume: only the one an action-approval stored under
+    ``(service, this request)`` (an escalation records its session under
+    ``(service, None)``, which is never resumed)."""
+    session = uow.sessions.get(req.to_service, req.id)
     if session is None or session.request_id != req.id:
         return None
     return session.session_ref

@@ -18,12 +18,15 @@ path, reads on the read path; errors are mapped by the operator API's
 runs after the write unit of work (``ingest.py``) and never fails the call.
 Request and reply bodies appear only in JSON bodies, never in URLs or logs.
 
-Resume refs (ruling R1): ``action-approval`` stores the node's runtime
-``session_ref`` on the service's AgentSession row with ``request_id`` set to
-the request; ``claim`` returns it as ``resume_session_ref`` when that
-request is claimed again. ``escalate`` records its ``session_ref`` with
-``request_id=None``: traceable, but never resumed, because the escalated
-request comes back as a fresh read-only planning run.
+Resume refs (ruling R1): agent sessions are keyed by ``(service,
+request_id)``. ``action-approval`` stores the node's runtime ``session_ref``
+under ``(service, request)``; ``claim`` returns it as
+``resume_session_ref`` when that request is claimed again, so any number of
+requests of one service can wait for their own approval and each resumes
+its own session. ``escalate`` records its ``session_ref`` under ``(service,
+None)``, the service's current session (heartbeats report it too):
+traceable, but never resumed, because the escalated request comes back as a
+fresh read-only planning run.
 """
 
 from __future__ import annotations
@@ -52,7 +55,6 @@ from src.orchestra.core.types import (
     PlanStep,
     Request,
     RequestId,
-    RequestStatus,
     Service,
     ServiceName,
     Usage,
@@ -110,7 +112,6 @@ NodeDep = Annotated[NodeName, Depends(current_node)]
 UNKNOWN_REQUEST = "unknown_request"
 UNKNOWN_RUNTIME = "unknown"
 # A stored resume ref is kept by heartbeats while its request still waits.
-_RESUMABLE = (RequestStatus.AWAITING_APPROVAL, RequestStatus.QUEUED)
 
 
 def _on_automatic_list(hub: Hub, req: Request, target: str) -> bool:
@@ -161,17 +162,6 @@ def visible_request(uow: UnitOfWork, node: NodeName, req_id: RequestId) -> Reque
 # -- agent sessions ----------------------------------------------------------------
 
 
-def _pending(uow: UnitOfWork, stored: AgentSession | None) -> AgentSession | None:
-    """`stored` if it holds a resume ref whose request still waits to be
-    claimed again (AWAITING_APPROVAL or QUEUED), else None."""
-    if stored is None or stored.request_id is None:
-        return None
-    waiting = uow.requests.get(stored.request_id)
-    if waiting is None or waiting.status not in _RESUMABLE:
-        return None
-    return stored
-
-
 def record_session(
     uow: UnitOfWork,
     *,
@@ -181,36 +171,20 @@ def record_session(
     request_id: RequestId | None,
     now: datetime,
 ) -> None:
-    """Store the run's session on the service's row (see module docstring).
-
-    The row holds one session per service. If it already holds a pending
-    resume ref of a *different* request (that request still waits to be
-    claimed again), that ref is kept: overwriting it would make request A
-    lose its resume. The new ref is then only traced
-    (``agent_session.not_stored``) and request B, if it is an action
-    approval, restarts with a fresh session when claimed again.
-    """
-    stored = uow.sessions.get(service)
-    pending = _pending(uow, stored)
-    if pending is not None and pending.request_id != request_id:
-        uow.trace.append(
-            "agent_session.not_stored",
-            (service,) if request_id is None else (service, request_id),
-            {
-                "service": service,
-                "request_id": request_id,
-                "session_ref": session_ref,
-                "kept_request_id": pending.request_id,
-            },
-            now,
-        )
-        return
+    """Store the run's session under ``(service, request_id)`` (see the module
+    docstring). A request's row is only ever written for that request, so a
+    second pending approval on the same service never touches the first
+    one's resume ref. The runtime name comes from the service's current
+    session, if one was reported."""
+    stored = uow.sessions.get(service, request_id)
+    known = stored if stored is not None else uow.sessions.get(service)
+    runtime = UNKNOWN_RUNTIME if known is None else known.runtime
     same = stored is not None and stored.session_ref == session_ref
     uow.sessions.upsert(
         AgentSession(
             service=service,
             node=node,
-            runtime=UNKNOWN_RUNTIME if stored is None else stored.runtime,
+            runtime=runtime,
             session_ref=session_ref,
             state=AgentSessionState.IDLE,
             started_at=stored.started_at if stored is not None and same else now,
@@ -223,23 +197,20 @@ def record_session(
 def _beat_session(
     uow: UnitOfWork, node: NodeName, s: AgentSessionIn, now: datetime
 ) -> None:
-    """Upsert a reported session, keeping a pending resume ref: while the
-    request an action-approval named still waits, its session stays the one
-    to resume."""
+    """Upsert a reported session as the service's current one (``request_id
+    None``); resume refs live in their own request rows and are untouched."""
     stored = uow.sessions.get(s.service)
-    pending = _pending(uow, stored)
-    ref = s.session_ref if pending is None else pending.session_ref
-    same = stored is not None and stored.session_ref == ref
+    same = stored is not None and stored.session_ref == s.session_ref
     uow.sessions.upsert(
         AgentSession(
             service=s.service,
             node=node,
             runtime=s.runtime,
-            session_ref=ref,
+            session_ref=s.session_ref,
             state=s.state,
             started_at=stored.started_at if stored is not None and same else now,
             last_used_at=now,
-            request_id=None if pending is None else pending.request_id,
+            request_id=None,
         )
     )
 

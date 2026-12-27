@@ -332,13 +332,17 @@ def test_runtime_factory_error_fails(
 
 
 def test_worktree_create_error_fails(
-    transport: FakeTransport, worktrees: FakeWorktrees
+    transport: FakeTransport, worktrees: FakeWorktrees, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claim = make_claim(profile="change")
-    worktrees.create(Path(SVC_PATH), "req-1")  # already exists
+
+    def refuse(service_path: Path, request_id: str) -> Path:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(worktrees, "create", refuse)
     rt = ScriptedRuntime([Script()])
     _runner(transport, rt, worktrees).handle(claim)
-    assert transport.last("fail")["error"] == "worktree_error:FileExistsError"
+    assert transport.last("fail")["error"] == "worktree_error:PermissionError"
     assert rt.specs == []
 
 
@@ -657,6 +661,20 @@ def test_resume_without_worktree_fails_fast(
     assert transport.last("fail")["error"] == "resume_worktree_missing"
     assert rt.specs == []  # the old session never runs in a new cwd
     assert worktrees.created == []
+
+
+def test_fresh_change_claim_reuses_a_kept_worktree(
+    transport: FakeTransport, worktrees: FakeWorktrees
+) -> None:
+    kept = worktrees.create(Path(SVC_PATH), "req-1")  # kept after an approval
+    worktrees.created.clear()
+    rt = ScriptedRuntime([Script()])
+    _runner(transport, rt, worktrees).handle(make_claim(profile="change"))
+    assert worktrees.created == []  # no FileExistsError on create
+    assert rt.specs[0].cwd == kept
+    assert rt.specs[0].resume_session_ref is None
+    assert rt.specs[0].prompt == build_prompt(make_claim(profile="change"))
+    assert _reports(transport) == ["complete"]
 
 
 def test_prompt_fences_context_so_it_cannot_forge_sections() -> None:

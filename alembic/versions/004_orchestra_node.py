@@ -41,16 +41,19 @@ def upgrade() -> None:
             "service",
             sa.String(128),
             sa.ForeignKey("orchestra_services.name"),
-            primary_key=True,
+            nullable=False,
         ),
         sa.Column("node", sa.String(128), nullable=False),
         sa.Column("runtime", sa.String(64), nullable=False),
         sa.Column("session_ref", sa.Text(), nullable=False),
         sa.Column("state", sa.String(32), nullable=False),
-        sa.Column("request_id", sa.String(64), nullable=True),
+        # '' = the service's current session; a request id = that
+        # request's resume ref (one pending approval per request)
+        sa.Column("request_id", sa.String(64), nullable=False, server_default=""),
         sa.Column("started_at", _TS, nullable=False),
         sa.Column("last_used_at", _TS, nullable=False),
         sa.Column("schema_version", sa.Integer(), nullable=False),
+        sa.PrimaryKeyConstraint("service", "request_id"),
     )
 
 
