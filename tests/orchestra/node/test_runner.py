@@ -195,6 +195,18 @@ def test_token_cap_interrupts_and_fails_with_usage(
     assert failed["usage"] == Usage(input_tokens=1200)
 
 
+def test_token_cap_ignores_cache_tokens(
+    transport: FakeTransport, worktrees: FakeWorktrees
+) -> None:
+    turn = Usage(input_tokens=100, output_tokens=50, cache_tokens=60_000)
+    calls = tuple(ToolCall("Read", {"file_path": "a.py"}, turn) for _ in range(4))
+    rt = ScriptedRuntime([Script(calls=calls)])
+    claim = make_claim(profile="read", cap=RequestCap(tokens=1000))
+    _runner(transport, rt, worktrees).handle(claim)
+    assert len(rt.verdicts) == 4  # 600 capped tokens, 240k cache: not over
+    assert _reports(transport) == ["complete"]
+
+
 def test_usd_cap_interrupts(transport: FakeTransport, worktrees: FakeWorktrees) -> None:
     calls = tuple(
         ToolCall("Read", {"file_path": "a.py"}, Usage(input_tokens=1, cost_usd=0.4))
@@ -207,7 +219,7 @@ def test_usd_cap_interrupts(transport: FakeTransport, worktrees: FakeWorktrees) 
     assert transport.last("fail")["error"] == "request_budget_exceeded"
 
 
-def test_cap_failure_on_change_removes_worktree(
+def test_cap_failure_on_change_discards_worktree(
     transport: FakeTransport, worktrees: FakeWorktrees
 ) -> None:
     calls = (ToolCall("Read", {"file_path": "a"}, Usage(output_tokens=50)),)

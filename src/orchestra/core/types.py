@@ -156,7 +156,17 @@ class Usage:
 
     @property
     def total_tokens(self) -> int:
+        """Every token, cache reads/writes included (recorded and shown)."""
         return self.input_tokens + self.output_tokens + self.cache_tokens
+
+    @property
+    def capped_tokens(self) -> int:
+        """The tokens that count toward token caps (per request and daily):
+        input + output only. Cache tokens stay recorded and shown but are not
+        counted: Claude Code re-reads tens of thousands of cached tokens on
+        every turn, which would trip a per-request cap after a few turns.
+        USD caps are unaffected (cache tokens are priced in ``cost_usd``)."""
+        return self.input_tokens + self.output_tokens
 
     def __add__(self, other: Usage) -> Usage:
         return Usage(

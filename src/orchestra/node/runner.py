@@ -101,7 +101,8 @@ class _RunWatch:
         self.over_cap = False
 
     def on_usage(self, usage: UsageSoFar) -> bool:
-        if self._cap.tokens is not None and usage.total_tokens > self._cap.tokens:
+        # token caps count input + output only (Usage.capped_tokens)
+        if self._cap.tokens is not None and usage.capped_tokens > self._cap.tokens:
             self.over_cap = True
         if self._cap.usd is not None and usage.cost_usd > self._cap.usd:
             self.over_cap = True

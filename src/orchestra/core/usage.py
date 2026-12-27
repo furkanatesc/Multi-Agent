@@ -53,7 +53,8 @@ class Budget:
 
 @dataclass(frozen=True)
 class RequestCap:
-    """Per-request ceiling of the target node's billing mode (None: unlimited)."""
+    """Per-request ceiling of the target node's billing mode (None: unlimited).
+    `tokens` is compared with ``Usage.capped_tokens`` (input + output)."""
 
     tokens: int | None
     usd: float | None
@@ -66,10 +67,11 @@ class BudgetCheck:
 
 
 def check_budget(spent: Usage, budget: Budget, billing: BillingMode) -> BudgetCheck:
-    """Compare spend against the cap of the node's billing mode only."""
+    """Compare spend against the cap of the node's billing mode only. A
+    token cap counts ``Usage.capped_tokens`` (input + output, no cache)."""
     if billing is BillingMode.SUBSCRIPTION:
         cap = budget.daily_tokens
-        if cap is not None and spent.total_tokens >= cap:
+        if cap is not None and spent.capped_tokens >= cap:
             return BudgetCheck(True, "daily_token_cap")
     elif billing is BillingMode.API:
         usd = budget.daily_usd

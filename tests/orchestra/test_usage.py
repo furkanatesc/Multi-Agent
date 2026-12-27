@@ -66,12 +66,20 @@ def test_api_ignores_token_cap_uses_usd() -> None:
 
 def test_cap_reached_at_equality() -> None:
     check = check_budget(
-        Usage(input_tokens=60, output_tokens=30, cache_tokens=10),
+        Usage(input_tokens=70, output_tokens=30, cache_tokens=10),
         Budget(daily_tokens=100),
         BillingMode.SUBSCRIPTION,
     )
     assert check.over
     assert check.reason == "daily_token_cap"
+
+
+def test_token_cap_ignores_cache_tokens() -> None:
+    spent = Usage(input_tokens=60, output_tokens=30, cache_tokens=900_000)
+    assert spent.capped_tokens == 90
+    assert spent.total_tokens == 900_090  # still recorded and shown
+    check = check_budget(spent, Budget(daily_tokens=100), BillingMode.SUBSCRIPTION)
+    assert not check.over
 
 
 def test_over_budget_status_by_kind() -> None:

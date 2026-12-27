@@ -44,7 +44,8 @@ class ServiceCommands:
 @dataclass(frozen=True)
 class RequestCap:
     """N8: the per-request cap for the node's billing mode; only one is set
-    (tokens for subscription, USD for api); None means no cap."""
+    (tokens for subscription, USD for api); None means no cap. `tokens`
+    counts input + output only (``Usage.capped_tokens``), never cache."""
 
     tokens: int | None = None
     usd: float | None = None

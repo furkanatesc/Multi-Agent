@@ -221,7 +221,8 @@ class OrchestrationService:
         return existing
 
     def request_cap(self, req_id: RequestId) -> RequestCap:
-        """Per-request cap of the target node's billing mode only."""
+        """Per-request cap of the target node's billing mode only (a token
+        cap counts ``Usage.capped_tokens``: input + output, no cache)."""
         req = self._get(req_id)
         node_info = self._registry.get_node(self._node_of(req))
         billing = BillingMode.SUBSCRIPTION if node_info is None else node_info.billing
