@@ -162,12 +162,10 @@ class ClaudeSdkRuntime:
             spec.request_id,
             sink if spec.profile == "plan" else None,
         )
-        hook = make_pre_tool_use(spec.gate, lambda: None)
+        pending = asyncio.Event()
+        hook = make_pre_tool_use(spec.gate, pending.set)
         environ = self._environ if self._environ is not None else os.environ
-        running = _Usage()
-        result: Any = None
-        interrupted = False
-        error = ""
+        loop = _Loop(sdk, on_usage, pending, self._wall, self._grace)
         try:
             options = build_options(
                 sdk,
@@ -178,42 +176,18 @@ class ClaudeSdkRuntime:
             )
             async with sdk.ClaudeSDKClient(options=options) as client:
                 await client.query(spec.prompt)
-
-                async def consume() -> None:
-                    nonlocal result, interrupted
-                    async for msg in client.receive_response():
-                        if isinstance(msg, sdk.ResultMessage):
-                            result = msg
-                            break
-                        is_user = isinstance(msg, getattr(sdk, "UserMessage", ()))
-                        if isinstance(msg, sdk.AssistantMessage):
-                            running.add(msg)
-                        elif not is_user:
-                            continue
-                        if not interrupted and not on_usage(running.total()):
-                            interrupted = True
-                            await client.interrupt()
-
-                try:
-                    await asyncio.wait_for(consume(), timeout=self._wall)
-                except TimeoutError:
-                    error = "wall_clock_timeout"
-                    try:
-                        await asyncio.wait_for(client.interrupt(), timeout=self._grace)
-                        await asyncio.wait_for(consume(), timeout=self._grace)
-                    except Exception:  # noqa: BLE001, S110 - leaving the client kills the CLI
-                        pass
+                await loop.drive(client)
         except Exception as exc:  # noqa: BLE001 - class name only, never content
-            return _result(running.total(), "", "error", type(exc).__name__)
-        if error:
-            return _result(running.total(), _session(result), "error", error)
+            return _result(loop.usage.total(), "", "error", type(exc).__name__)
+        result = loop.result
+        if loop.timed_out and loop.interrupted is False:
+            return _result(loop.usage.total(), _session(result), "error", loop.error)
         if result is None:
-            outcome: Outcome = "interrupted" if interrupted else "error"
-            return _result(
-                running.total(), "", outcome, "" if interrupted else "no_result"
-            )
-        usage, session = _final(result, running.total())
-        if interrupted:
+            if loop.interrupted:
+                return _result(loop.usage.total(), "", "interrupted", "")
+            return _result(loop.usage.total(), "", "error", loop.error or "no_result")
+        usage, session = _final(result, loop.usage.total())
+        if loop.interrupted:
             return _result(usage, session, "interrupted", "")
         if getattr(result, "is_error", None) is not False:
             return _result(usage, session, "error", "is_error")
@@ -227,6 +201,108 @@ class ClaudeSdkRuntime:
             plan=plan[0] if plan else None,
             risk_notes=plan[1] if plan else "",
         )
+
+
+class _Loop:
+    """The message loop of one SDK run.
+
+    Waits for the next message or a pending gate verdict, whichever comes
+    first. ``on_usage`` runs after every assistant and user message and on a
+    pending verdict; False → ``client.interrupt()`` and from then on the drain
+    is bounded by `grace` (then the caller leaves the client context, which
+    kills the CLI). The wall clock interrupts the same way and reports
+    ``wall_clock_timeout`` unless a result arrived."""
+
+    def __init__(
+        self,
+        sdk: Any,
+        on_usage: Callable[[UsageSoFar], bool],
+        pending: asyncio.Event,
+        wall: float,
+        grace: float,
+    ) -> None:
+        self._sdk = sdk
+        self._on_usage = on_usage
+        self._pending = pending
+        self._wall = wall
+        self._grace = grace
+        self.usage = _Usage()
+        self.result: Any = None
+        self.interrupted = False
+        self.timed_out = False
+        self.error = ""
+
+    async def _stop(self, client: Any) -> float:
+        """Interrupt (bounded); the drain deadline."""
+        now = asyncio.get_running_loop().time()
+        try:
+            await asyncio.wait_for(client.interrupt(), timeout=self._grace)
+        except Exception:  # noqa: BLE001 - the drain deadline still holds
+            pass
+        return now + self._grace
+
+    async def drive(self, client: Any) -> None:
+        sdk = self._sdk
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + self._wall
+        drain_until: float | None = None
+        stream = client.receive_response()
+        next_msg: asyncio.Future[Any] | None = None
+        pend_wait: asyncio.Future[Any] | None = None
+        try:
+            while True:
+                limit = drain_until if drain_until is not None else deadline
+                remaining = limit - clock()
+                if remaining <= 0:
+                    if drain_until is not None:
+                        return  # drained long enough: leave, the CLI is killed
+                    self.timed_out, self.error = True, "wall_clock_timeout"
+                    drain_until = await self._stop(client)
+                    continue
+                if next_msg is None:
+                    next_msg = asyncio.ensure_future(stream.__anext__())
+                waiters: set[asyncio.Future[Any]] = {next_msg}
+                if drain_until is None:
+                    if pend_wait is None:
+                        pend_wait = asyncio.ensure_future(self._pending.wait())
+                    waiters.add(pend_wait)
+                done, _ = await asyncio.wait(
+                    waiters, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                )
+                if pend_wait is not None and pend_wait in done:
+                    pend_wait = None
+                    self._pending.clear()
+                    if drain_until is None and not self._on_usage(self.usage.total()):
+                        self.interrupted = True
+                        drain_until = await self._stop(client)
+                if next_msg not in done:
+                    continue
+                task, next_msg = next_msg, None
+                try:
+                    msg = task.result()
+                except StopAsyncIteration:
+                    return
+                if isinstance(msg, sdk.ResultMessage):
+                    self.result = msg
+                    return
+                is_user = isinstance(msg, getattr(sdk, "UserMessage", ()))
+                if isinstance(msg, sdk.AssistantMessage):
+                    self.usage.add(msg)
+                elif not is_user:
+                    continue
+                if drain_until is None and not self._on_usage(self.usage.total()):
+                    self.interrupted = True
+                    drain_until = await self._stop(client)
+        finally:
+            for fut in (next_msg, pend_wait):
+                if fut is not None and not fut.done():
+                    fut.cancel()
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                try:
+                    await asyncio.wait_for(aclose(), timeout=1.0)
+                except (Exception, asyncio.CancelledError):  # noqa: BLE001
+                    pass
 
 
 def _session(result: Any) -> str:

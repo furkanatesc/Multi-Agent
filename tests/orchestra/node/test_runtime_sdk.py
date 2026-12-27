@@ -432,4 +432,98 @@ def test_sdk_live_read_only(tmp_path: Path) -> None:  # pragma: no cover - live 
     )
     res = ClaudeSdkRuntime(settings(tmp_path), T()).run(s, lambda u: True)
     assert res.outcome == "done"
+    assert "v3" in res.text
     assert (tmp_path / "VERSION").read_text() == "API v3\n"
+    assert any(tool in ("Edit", "Write") for tool, _ in gate.denials)
+
+
+# -- fix round 1 ----------------------------------------------------------------
+
+
+class SlowGate(Gate):
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = __import__("threading").Event()
+
+    def check(self, tool: str, tool_input: Mapping[str, object]) -> GateVerdict:
+        self.release.wait(5)
+        return GateVerdict(True, "", "none", None)
+
+
+def test_hook_times_out_and_denies() -> None:
+    gate = SlowGate()
+    hook = make_pre_tool_use(gate, lambda: None, timeout=0.2)
+    try:
+        out = asyncio.run(hook({"tool_name": "Read", "tool_input": {}}, None, {}))
+    finally:
+        gate.release.set()
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == "gate_timeout"
+
+
+def test_hook_default_timeout_is_the_cli_hooks() -> None:
+    import inspect
+
+    from src.orchestra.node.gate_protocol import HOOK_TIMEOUT_SECONDS
+
+    default = inspect.signature(make_pre_tool_use).parameters["timeout"].default
+    assert default == HOOK_TIMEOUT_SECONDS == 5.0
+
+
+class DeafClient(Client):
+    """Ignores interrupt(): the drain must still end after the grace."""
+
+    async def interrupt(self) -> None:
+        self.interrupts += 1
+
+
+def test_drain_after_ignored_interrupt_is_bounded(tmp_path: Path) -> None:
+    import time
+
+    sdk = fake_sdk()
+    sdk.ClaudeSDKClient = DeafClient
+    script = [
+        ("msg", AssistantMessage({"input_tokens": 40, "output_tokens": 2})),
+        ("sleep", 30.0),
+        ("msg", ResultMessage()),
+    ]
+    t0 = time.monotonic()
+    res = runtime(tmp_path, script, sdk=sdk, grace_seconds=0.3).run(
+        spec(tmp_path), lambda u: False
+    )
+    assert time.monotonic() - t0 < 5
+    assert res.outcome == "interrupted"
+    assert res.usage.total_tokens == 42
+    client = Client.instances[0]
+    assert client.interrupts == 1 and client.closed
+
+
+class PendingGate(Gate):
+    def __init__(self) -> None:
+        super().__init__()
+        self._p: GateVerdict | None = None
+
+    def check(self, tool: str, tool_input: Mapping[str, object]) -> GateVerdict:
+        self._p = GateVerdict(False, "per_action", "action_approval", 0)
+        return self._p
+
+    def pending(self) -> GateVerdict | None:
+        return self._p
+
+
+def test_pending_verdict_interrupts_promptly(tmp_path: Path) -> None:
+    import time
+
+    gate = PendingGate()
+    script = [
+        ("hook", "Bash", {"command": "x"}),
+        ("sleep", 30.0),
+        ("msg", ResultMessage()),
+    ]
+    t0 = time.monotonic()
+    res = runtime(tmp_path, script, grace_seconds=0.3).run(
+        spec(tmp_path, gate), lambda u: gate.pending() is None
+    )
+    assert time.monotonic() - t0 < 5
+    assert res.outcome == "interrupted"
+    assert Client.instances[0].interrupts == 1

@@ -10,7 +10,11 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from src.orchestra.node.cli_config import DISALLOWED_TOOLS
-from src.orchestra.node.gate_protocol import RELAY_TOOL_ARGS, relay_args
+from src.orchestra.node.gate_protocol import (
+    HOOK_TIMEOUT_SECONDS,
+    RELAY_TOOL_ARGS,
+    relay_args,
+)
 from src.orchestra.node.ports import ORCHESTRATOR_TOOL_NAMES, GatePort, RunSpec
 from src.orchestra.node.tools import OrchestratorTools
 
@@ -76,8 +80,17 @@ def _decision(allow: bool, reason: str) -> dict[str, Any]:
     return {"hookSpecificOutput": out}
 
 
-def make_pre_tool_use(gate: GatePort, on_pending: Callable[[], None]) -> Hook:
-    """The PreToolUse hook: the gate decides; every error denies."""
+def make_pre_tool_use(
+    gate: GatePort,
+    on_pending: Callable[[], None],
+    *,
+    timeout: float = HOOK_TIMEOUT_SECONDS,
+) -> Hook:
+    """The PreToolUse hook: the gate decides within `timeout` (the CLI hook's
+    5 s); a timeout or any error denies. `on_pending` is called (on the event
+    loop) when the gate's verdict is pending, so the run loop interrupts at
+    once. A gate call that timed out keeps running in its worker thread (a
+    thread cannot be cancelled); its late verdict is ignored."""
 
     async def pre_tool_use(
         input_data: Any, tool_use_id: Any, context: Any
@@ -88,7 +101,12 @@ def make_pre_tool_use(gate: GatePort, on_pending: Callable[[], None]) -> Hook:
             tool, tool_input = input_data.get("tool_name"), input_data.get("tool_input")
             if not isinstance(tool, str) or not isinstance(tool_input, dict):
                 return _decision(False, "hook_input_invalid")
-            verdict = await asyncio.to_thread(gate.check, tool, tool_input)
+            try:
+                verdict = await asyncio.wait_for(
+                    asyncio.to_thread(gate.check, tool, tool_input), timeout
+                )
+            except TimeoutError:
+                return _decision(False, "gate_timeout")
             if verdict.pending != "none":
                 on_pending()
             return _decision(verdict.allow is True, str(verdict.reason))
