@@ -521,3 +521,168 @@ def test_env_disables_git_prompts(
     wt.create(repo, "req-24")
     assert seen["GIT_TERMINAL_PROMPT"] == "0"
     assert os.environ.get("GIT_TERMINAL_PROMPT") != "1"
+
+
+def _evil_repo_in_worktree(path: Path, marker: Path) -> None:
+    """The agent builds its own repo inside the worktree, registered for the
+    worktree path, with a clean filter that would run a command."""
+    evil = path / "evil"
+    (path / ".git").unlink()
+    _git(path, "init", "-q", "--bare", str(evil))
+    adm = evil / "worktrees" / "x"
+    adm.mkdir(parents=True)
+    (adm / "gitdir").write_text(str(path / ".git") + "\n")
+    (adm / "commondir").write_text("../..\n")
+    (adm / "HEAD").write_text("ref: refs/heads/orchestra/req-40\n")
+    (path / ".git").write_text(f"gitdir: {adm}\n")
+    with open(evil / "config", "a", encoding="utf-8") as f:
+        f.write(f'[filter "pw"]\n\tclean = echo x > {marker.as_posix()}; cat\n')
+    (path / ".gitattributes").write_text("*.txt filter=pw\n")
+    _git(path, "config", "--file", str(evil / "config"), "core.bare", "false")
+    (path / "b.txt").write_text("b")
+
+
+@pytest.mark.parametrize("mode", ["nostamp", "badstamp", "stamp-under-root"])
+def test_finish_requires_a_valid_stamp(
+    repo: Path, wt: GitWorktrees, tmp_path: Path, mode: str
+) -> None:
+    path = wt.create(repo, "req-40")
+    stamp = wt._stamp(path)
+    if mode == "nostamp":
+        stamp.unlink()
+    elif mode == "badstamp":
+        stamp.write_text("2026-01-01T00:00:00+00:00\nZ:/nope\n")
+    marker = tmp_path / "PWNED"
+    _evil_repo_in_worktree(path, marker)
+    if mode == "stamp-under-root":
+        stamp.write_text(
+            f"2026-01-01T00:00:00+00:00\n{path / 'evil'}\n{repo}\n",
+            encoding="utf-8",
+        )
+    with pytest.raises(WorktreeError, match="worktree_tampered"):
+        wt.finish(path, "req-40")
+    assert not marker.exists()
+    assert path.exists()
+
+
+def test_a_rewritten_stamp_common_dir_cannot_redirect_finish(
+    tmp_path: Path, repo: Path, wt: GitWorktrees
+) -> None:
+    other = _repo(tmp_path / "other3")
+    path = wt.create(repo, "req-41")
+    born = datetime.now(UTC).isoformat()
+    wt._stamp(path).write_text(f"{born}\n{other / '.git'}\n{repo.resolve()}\n")
+    (path / "b.txt").write_text("b")
+    with pytest.raises(WorktreeError, match="worktree_tampered"):
+        wt.finish(path, "req-41")
+
+
+def test_cleanup_never_uses_a_repo_under_the_root(
+    repo: Path, wt: GitWorktrees, tmp_path: Path
+) -> None:
+    path = wt.create(repo, "req-40")
+    wt._stamp(path).unlink()
+    _evil_repo_in_worktree(path, tmp_path / "PWNED")
+    wt.discard(path, "req-40")
+    assert not path.exists()
+    assert not (tmp_path / "PWNED").exists()
+
+
+def _link(link: Path, target: Path, kind: str) -> None:
+    if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions are Windows only")
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip("mklink /J unavailable")
+    else:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable")
+
+
+@pytest.fixture(params=["junction", "symlink"])
+def linked(
+    request: pytest.FixtureRequest, repo: Path, wt: GitWorktrees, tmp_path: Path
+) -> tuple[Path, Path, Path]:
+    outside = tmp_path / "outside-dir"
+    outside.mkdir()
+    keep = outside / "precious.txt"
+    keep.write_text("keep me", encoding="utf-8")
+    path = wt.create(repo, "req-50")
+    _link(path / "lnk", outside, request.param)
+    return path, outside, keep
+
+
+def test_finish_refuses_a_link_in_the_worktree(
+    linked: tuple[Path, Path, Path], wt: GitWorktrees
+) -> None:
+    path, _, keep = linked
+    with pytest.raises(WorktreeError, match="link_in_worktree"):
+        wt.finish(path, "req-50")
+    assert path.exists() and keep.read_text(encoding="utf-8") == "keep me"
+    wt.discard(path, "req-50")
+    assert not path.exists() and keep.read_text(encoding="utf-8") == "keep me"
+
+
+def test_remove_does_not_follow_links(
+    linked: tuple[Path, Path, Path], wt: GitWorktrees, repo: Path
+) -> None:
+    path, _, keep = linked
+    wt.remove(path)
+    assert not path.exists() and keep.read_text(encoding="utf-8") == "keep me"
+    assert "orchestra/req-50" in _branches(repo)
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_discard_does_not_follow_links(
+    linked: tuple[Path, Path, Path], wt: GitWorktrees, repo: Path
+) -> None:
+    path, _, keep = linked
+    wt.discard(path, "req-50")
+    assert not path.exists() and keep.read_text(encoding="utf-8") == "keep me"
+    assert "orchestra/req-50" not in _branches(repo)
+
+
+def test_sweep_does_not_follow_links(
+    linked: tuple[Path, Path, Path], wt: GitWorktrees
+) -> None:
+    path, _, keep = linked
+    far = datetime.now(UTC) + timedelta(days=30)
+    assert wt.sweep(far) == [WorktreeNotice("req-50", "removed")]
+    assert not path.exists() and keep.read_text(encoding="utf-8") == "keep me"
+
+
+def test_relative_worktree_paths_config_still_delivers(
+    tmp_path: Path, wt: GitWorktrees
+) -> None:
+    repo = _repo(tmp_path / "rel")
+    _git(repo, "config", "worktree.useRelativePaths", "true")
+    path = wt.create(repo, "req-60")
+    (path / "b.txt").write_text("b")
+    assert wt.finish(path, "req-60") is not None
+
+
+def test_relative_gitdir_values_resolve_against_their_file(
+    repo: Path, wt: GitWorktrees
+) -> None:
+    path = wt.create(repo, "req-61")
+    admin = wt._admin_for(repo / ".git", path)
+    assert admin is not None
+    rel_admin = os.path.relpath(admin, path)
+    rel_git = os.path.relpath(path / ".git", admin)
+    (admin / "gitdir").write_text(rel_git + "\n")
+    (path / ".git").unlink()
+    (path / ".git").write_text(f"gitdir: {rel_admin}\n")
+    (path / "b.txt").write_text("b")
+    cwd = os.getcwd()
+    os.chdir(repo.parent)  # relative values must not depend on the process cwd
+    try:
+        assert wt.finish(path, "req-61") is not None
+    finally:
+        os.chdir(cwd)

@@ -11,6 +11,10 @@ created from the service's current ``HEAD``. The service's own working copy
   still delete the branch after the directory is gone and ``sweep`` can age
   worktrees across restarts. A worktree without a readable stamp ages from its
   ``.git`` file's mtime.
+- **Removal.** ``git worktree remove`` is never used (on Git for Windows it
+  deletes the contents of directory junctions). The directory is removed
+  here: links and junctions are unlinked without following them, the rest is
+  ``shutil.rmtree``'d, then ``git worktree prune`` drops the registration.
 - **Sweep.** Worktrees older than ``WORKTREE_TTL`` are removed (branch kept)
   and reported as ``removed``; those within ``WORKTREE_WARN_BEFORE`` of expiry
   are reported once as ``warning``. The "once" is per process: a set of
@@ -20,12 +24,18 @@ created from the service's current ``HEAD``. The service's own working copy
   worktree: every call on one passes ``--git-dir=<common>/worktrees/<admin>``
   and ``--work-tree=<path>``. ``<common>`` comes from the stamp (outside the
   tree); ``<admin>`` is found by scanning ``<common>/worktrees/*/gitdir`` for
-  the entry that points at this path. Without a stamp the common dir is taken
-  from the worktree's ``.git`` only as a candidate and is used solely if it
-  has such a registered admin entry. ``finish`` first checks that ``HEAD`` is
-  ``refs/heads/orchestra/<id>`` and that the gitfile still points at the admin
-  dir (else ``worktree_tampered``: nothing committed, nothing deleted), and
-  refuses staged gitlinks (``nested_repository``). The child env drops every
+  the entry that points at this path. ``finish`` REQUIRES a valid stamp: an
+  absolute, existing common dir outside the worktree root, which must equal
+  what ``git rev-parse --git-common-dir`` says from the recorded service
+  working copy (stamp line 3), so a rewritten stamp cannot redirect it. It
+  also checks that ``HEAD`` is ``refs/heads/orchestra/<id>`` and that the
+  gitfile still points at the admin dir (else ``worktree_tampered``: nothing
+  committed, nothing deleted). It refuses any link or junction in the tree
+  (``link_in_worktree``) and staged gitlinks (``nested_repository``).
+  ``discard``/``remove``/sweep take the stamp's common dir, or, with no stamp,
+  a candidate from the gitfile that must not lie under the root and must have
+  the path registered; otherwise they only remove the directory. The child env
+  drops every
   inherited ``GIT_*`` variable and sets ``GIT_CEILING_DIRECTORIES``;
   ``core.fsmonitor`` / ``core.untrackedCache`` are forced off, hooks point at
   the null device, diffs skip external drivers and textconv.
@@ -36,8 +46,8 @@ created from the service's current ``HEAD``. The service's own working copy
   ``discard`` must be exactly ``<root>/<service>/<request_id>``, and
   ``discard`` deletes only the branch ``orchestra/<request_id>``.
 - **Git calls.** List argv, never a shell, 60 s timeout, no prompts, repository
-  hooks disabled (``core.hooksPath`` pointing at a directory that does not
-  exist, plus ``--no-verify``), no signing. Errors become
+  hooks disabled (``core.hooksPath`` set to the null device, plus
+  ``--no-verify``), no signing. Errors become
   :class:`WorktreeError` with a short code; git's stderr (which may carry file
   names or contents) is never kept or logged, only the subcommand and the
   return code.
@@ -48,6 +58,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -170,6 +181,18 @@ class GitWorktrees:
             os.path.realpath(b)
         )
 
+    @staticmethod
+    def _resolve_in(base: Path, value: str) -> Path:
+        """`value` as a path; a relative one is relative to `base`, the
+        directory of the file that holds it."""
+        v = Path(value)
+        return v if v.is_absolute() else base / v
+
+    def _under_root(self, p: Path) -> bool:
+        return Path(os.path.realpath(p)).is_relative_to(
+            Path(os.path.realpath(self._root))
+        )
+
     def _admin_for(self, common: Path, path: Path) -> Path | None:
         """The admin dir under `common` that is registered for `path`; read
         from the repository, never from the worktree."""
@@ -181,16 +204,17 @@ class GitWorktrees:
                 target = (admin / "gitdir").read_text(encoding="utf-8").strip()
             except OSError:
                 continue
-            if target and self._same(target, path / ".git"):
+            if target and self._same(self._resolve_in(admin, target), path / ".git"):
                 return admin
         return None
 
     def _trusted_common(self, path: Path) -> Path | None:
-        """The repository git dir of the worktree at `path`: the stamp's
-        (trusted), else a candidate from the worktree's gitfile that must have
-        `path` registered in it."""
-        _, stamped = self._read_stamp(path)
-        if stamped is not None and stamped.is_dir():
+        """The repository git dir of the worktree at `path`, for cleanup only:
+        the stamp's, else a candidate from the worktree's gitfile that has
+        `path` registered in it. Never one under the worktree root (the agent
+        can build a repository there)."""
+        _, stamped, _ = self._read_stamp_full(path)
+        if stamped is not None and stamped.is_dir() and not self._under_root(stamped):
             return stamped
         if not (path / ".git").exists():
             return None
@@ -208,7 +232,34 @@ class GitWorktrees:
         if done.returncode != 0 or not out:
             return None
         candidate = Path(out)
+        if self._under_root(candidate):
+            return None
         return candidate if self._admin_for(candidate, path) is not None else None
+
+    def _stamped_common(self, path: Path) -> Path:
+        """For ``finish``: the stamp's common dir, fully verified."""
+        _, common, service = self._read_stamp_full(path)
+        if (
+            common is None
+            or service is None
+            or not common.is_absolute()
+            or not common.is_dir()
+            or self._under_root(common)
+            or not service.is_absolute()
+            or not service.is_dir()
+        ):
+            raise WorktreeError("worktree_tampered")
+        probe = self._run(
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            cwd=service,
+            check=False,
+        )
+        out = self._text(probe)
+        if probe.returncode != 0 or not out or not self._same(out, common):
+            raise WorktreeError("worktree_tampered")
+        return common
 
     def _wt_run(
         self,
@@ -227,16 +278,16 @@ class GitWorktrees:
         """The admin dir of `path`, after the tamper checks; raises
         ``worktree_tampered`` (touching nothing) when the worktree no longer
         is what ``create`` made."""
-        common = self._trusted_common(path)
-        admin = self._admin_for(common, path) if common is not None else None
-        if common is None or admin is None:
+        common = self._stamped_common(path)
+        admin = self._admin_for(common, path)
+        if admin is None:
             raise WorktreeError("worktree_tampered")
         try:
             gitfile = (path / ".git").read_text(encoding="utf-8").strip()
         except OSError:
             raise WorktreeError("worktree_tampered") from None
         if not gitfile.startswith("gitdir:") or not self._same(
-            gitfile[len("gitdir:") :].strip(), admin
+            self._resolve_in(path, gitfile[len("gitdir:") :].strip()), admin
         ):
             raise WorktreeError("worktree_tampered")
         head = self._wt_run(admin, path, "symbolic-ref", "-q", "HEAD", check=False)
@@ -277,18 +328,25 @@ class GitWorktrees:
     def _stamp(path: Path) -> Path:
         return path.parent / STAMP_DIR / path.name
 
-    def _write_stamp(self, path: Path, git_dir: Path) -> None:
+    def _write_stamp(self, path: Path, git_dir: Path, service: Path) -> None:
         stamp = self._stamp(path)
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(
-            f"{datetime.now(UTC).isoformat()}\n{git_dir}\n", encoding="utf-8"
+            f"{datetime.now(UTC).isoformat()}\n{git_dir}\n{service.resolve()}\n",
+            encoding="utf-8",
         )
 
     def _read_stamp(self, path: Path) -> tuple[datetime | None, Path | None]:
+        born, git_dir, _ = self._read_stamp_full(path)
+        return born, git_dir
+
+    def _read_stamp_full(
+        self, path: Path
+    ) -> tuple[datetime | None, Path | None, Path | None]:
         try:
             lines = self._stamp(path).read_text(encoding="utf-8").splitlines()
         except OSError:
-            return None, None
+            return None, None, None
         born: datetime | None = None
         try:
             parsed = datetime.fromisoformat(lines[0])
@@ -296,7 +354,8 @@ class GitWorktrees:
         except (IndexError, ValueError):
             pass
         git_dir = Path(lines[1]) if len(lines) > 1 and lines[1] else None
-        return born, git_dir
+        service = Path(lines[2]) if len(lines) > 2 and lines[2] else None
+        return born, git_dir, service
 
     # -- the port ------------------------------------------------------------------
 
@@ -326,9 +385,10 @@ class GitWorktrees:
             f"{BRANCH_PREFIX}{request_id}",
             "HEAD",
             cwd=service_path,
+            config=("worktree.useRelativePaths=false",),
         )
         try:
-            self._write_stamp(path, common)
+            self._write_stamp(path, common, service_path)
         except OSError:
             self.discard(path, request_id)
             raise WorktreeError("stamp_failed") from None
@@ -343,6 +403,8 @@ class GitWorktrees:
         _valid_request_id(request_id)
         path = self._checked(path, request_id)
         admin = self._trusted_admin(path, request_id)
+        if self._contains_link(path):
+            raise WorktreeError("link_in_worktree")
         self._wt_run(admin, path, "add", "-A")
         raw = self._text(
             self._wt_run(admin, path, "diff", "--cached", "--raw", "--no-ext-diff")
@@ -404,28 +466,89 @@ class GitWorktrees:
         if self._branch_exists(common, request_id):
             self._run("branch", "-D", f"{BRANCH_PREFIX}{request_id}", git_dir=common)
 
+    @staticmethod
+    def _is_link(p: str | Path) -> bool:
+        """A symlink or (Windows) reparse point such as a junction."""
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+    def _walk_dirs(self, top: Path) -> list[Path]:
+        """Every real directory under `top` (links are never followed)."""
+        found = [top]
+        i = 0
+        while i < len(found):
+            try:
+                with os.scandir(found[i]) as it:
+                    for entry in it:
+                        if not self._is_link(entry.path) and entry.is_dir(
+                            follow_symlinks=False
+                        ):
+                            found.append(Path(entry.path))
+            except OSError:
+                pass
+            i += 1
+        return found
+
+    def _links_in(self, top: Path) -> list[str]:
+        links: list[str] = []
+        for d in self._walk_dirs(top):
+            try:
+                with os.scandir(d) as it:
+                    links += [e.path for e in it if self._is_link(e.path)]
+            except OSError:
+                pass
+        return links
+
+    def _contains_link(self, top: Path) -> bool:
+        return bool(self._links_in(top))
+
+    def _delete_tree(self, path: Path) -> None:
+        """Delete `path` without ever touching a link's target."""
+        if self._is_link(path):  # the root of the tree is itself a link
+            try:
+                os.rmdir(path)
+            except OSError:
+                os.unlink(path)
+            return
+        for link in self._links_in(path):
+            try:
+                os.rmdir(link)  # junction or directory symlink
+            except OSError:
+                try:
+                    os.unlink(link)  # file symlink
+                except OSError:
+                    pass
+
+        def onexc(func: object, p: str, exc: BaseException) -> None:
+            if self._is_link(p):
+                return
+            try:
+                os.chmod(p, stat.S_IWRITE)
+                func(p)  # type: ignore[operator]
+            except OSError:
+                pass
+
+        shutil.rmtree(path, onexc=onexc)
+
     def _remove_dir(self, path: Path, common: Path | None) -> None:
         """Remove the worktree directory (branch untouched) and its stamp.
-        `common` is a trusted repository git dir; never one read from inside
-        the worktree."""
-        if path.exists():
-            removed = False
-            if common is not None:
-                done = self._run(
-                    "worktree",
-                    "remove",
-                    "--force",
-                    str(path),
-                    git_dir=common,
-                    check=False,
-                )
-                removed = done.returncode == 0 and not path.exists()
-            if not removed and path.exists():
-                shutil.rmtree(path, ignore_errors=True)  # broken gitfile, husks
-                if path.exists():
-                    raise WorktreeError("remove_failed")
-            if common is not None:
-                self._run("worktree", "prune", git_dir=common, check=False)
+        `common` is a trusted repository git dir (or None); it is only used to
+        prune the registration, and ``git worktree remove`` is never run."""
+        if os.path.lexists(path):
+            try:
+                self._delete_tree(path)
+            except OSError:
+                pass
+            if os.path.lexists(path):
+                raise WorktreeError("remove_failed")
+        if common is not None:
+            self._run("worktree", "prune", git_dir=common, check=False)
         self._stamp(path).unlink(missing_ok=True)
         with self._lock:
             self._warned.discard(str(path.resolve()))
