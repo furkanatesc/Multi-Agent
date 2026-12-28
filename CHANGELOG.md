@@ -38,7 +38,8 @@ This file is updated at every **sprint & PR closure**.
 - Under the `automatic` policy a reworded restart/deploy/send command that matches no `action_commands` glob runs as a plain command (P0 design); use `approved` where that matters.
 - A worktree containing links/junctions (e.g. pnpm/npm `node_modules`) refuses delivery.
 - The user-scope MCP server and observe hook need the node token in the interactive user's environment: any session of that user can act as the node. Do not set this up on the hospital PC; a scoped observer token (no claim rights) is planned for P3.
-- The real `mcp` / `claude-agent-sdk` code paths and a live `claude -p` smoke run have not been exercised yet (tests use fakes and the scripted runtime).
+- Verified 2026-12-28 with the `[node]` extra installed (mcp 2.4.1, claude-agent-sdk 0.2.205): a real stdio MCP client lists the right tools per profile, and one live `claude -p` read-only run passed on Windows (hook fired, edit denied, file unchanged). Not yet exercised live: the Agent SDK runtime (needs an API key), CTRL_BREAK interrupt + `--resume` against the real CLI.
+- `mcp` 2.x renamed `FastMCP` to `MCPServer`; the node supports both.
 - Rejecting an action approval (R2) rejects the whole request.
 - Change runs need the service `path` to be a git repository root: a service in a subfolder of a repository is refused at worktree creation (`service_not_repo_root`), because the worktree's cwd is the repository root while planning ran in the subfolder. Subfolder services are a P3 follow-on.
 - A hub allow that arrives after the node's 4 s `authorize` budget is discarded (the agent is denied), but it may already have consumed a one-shot action approval; the operator then re-approves.
