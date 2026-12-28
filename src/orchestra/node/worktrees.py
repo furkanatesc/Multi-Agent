@@ -541,7 +541,14 @@ class GitWorktrees:
             except OSError:
                 pass
 
-        shutil.rmtree(path, onexc=onexc)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=onexc)
+        else:  # Python 3.11 (CI floor): `onexc` is 3.12+, `onerror` gets exc_info
+
+            def onerror(func: object, p: str, info: object) -> None:
+                onexc(func, p, OSError())
+
+            shutil.rmtree(path, onerror=onerror)
 
     def _remove_dir(self, path: Path, common: Path | None) -> None:
         """Remove the worktree directory (branch untouched) and its stamp.
