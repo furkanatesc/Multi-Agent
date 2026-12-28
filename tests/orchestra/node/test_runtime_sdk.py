@@ -240,9 +240,11 @@ def test_requires_api_key(tmp_path: Path) -> None:
         assert str(exc.value) == "sdk runtime needs ANTHROPIC_API_KEY"
 
 
-def test_missing_package_is_a_config_error(tmp_path: Path) -> None:
-    if "claude_agent_sdk" in sys.modules:
-        pytest.skip("claude_agent_sdk is installed")
+def test_missing_package_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate an uninstalled package even where it is installed.
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
     with pytest.raises(ConfigError) as exc:
         ClaudeSdkRuntime(settings(tmp_path), T(), environ={"ANTHROPIC_API_KEY": KEY})
     assert KEY not in str(exc.value)

@@ -11,6 +11,7 @@ The ``mcp`` package is imported lazily so this module imports without it.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import sys
@@ -44,13 +45,20 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 log = logging.getLogger("orchestra.mcp")
 
 
+def _default_server_cls() -> Any:
+    """The MCP SDK's decorator-style server class: ``MCPServer`` in mcp 2.x,
+    ``FastMCP`` in mcp 1.x (same ``tool()``/``run()``/``list_tools()`` API)."""
+    try:
+        return importlib.import_module("mcp.server.mcpserver").MCPServer
+    except ImportError:
+        return importlib.import_module("mcp.server.fastmcp").FastMCP
+
+
 def build_server(tools: ToolSurface, fastmcp_cls: Any = None) -> Any:
-    """A FastMCP server with the orchestrator tools registered (``submit_plan``
+    """An MCP server with the orchestrator tools registered (``submit_plan``
     only if `tools` has a plan sink). `fastmcp_cls` is injectable for tests."""
     if fastmcp_cls is None:
-        from mcp.server.fastmcp import FastMCP
-
-        fastmcp_cls = FastMCP
+        fastmcp_cls = _default_server_cls()
     server = fastmcp_cls("orchestrator")
     tool: Callable[[], Callable[[_F], _F]] = server.tool
 
