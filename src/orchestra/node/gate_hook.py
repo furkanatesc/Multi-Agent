@@ -21,6 +21,21 @@ sees the key.
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # First statements of the script, before any other import: the runtime
+    # interrupts the whole process group (CTRL_BREAK / SIGINT), possibly
+    # while this hook is starting or deciding. A hook killed by it would exit
+    # with a code other than 2, which Claude Code treats as a non-blocking
+    # error (the tool call would run ungated). So the hook ignores both and
+    # always finishes (within 5 s). On POSIX the hook command also execs the
+    # interpreter with SIGINT already ignored (``cli_config.hook_command``).
+    import signal as _signal
+
+    for _name in ("SIGINT", "SIGBREAK"):
+        _sig = getattr(_signal, _name, None)
+        if _sig is not None:
+            _signal.signal(_sig, _signal.SIG_IGN)
+
 import http.client
 import json
 import os
@@ -183,19 +198,11 @@ def main(
 if __name__ == "__main__":
     # Run as a script with ``python -I``: put the repository root (three
     # levels above ``src/orchestra/node``) on sys.path; no PYTHONPATH needed.
-    # The runtime interrupts the whole process group (CTRL_BREAK / SIGINT),
-    # possibly while this hook is deciding: a hook killed by it would exit
-    # with a code other than 2, which Claude Code treats as a non-blocking
-    # error. So the hook ignores both and always finishes (within 5 s).
-    import signal
-    from pathlib import Path
-
-    for _name in ("SIGINT", "SIGBREAK"):
-        _sig = getattr(signal, _name, None)
-        if _sig is not None:
-            signal.signal(_sig, signal.SIG_IGN)
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    # SIGINT / SIGBREAK are already ignored (top of the file).
     try:
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
         code = main()
     except BaseException:  # noqa: BLE001 - never exit 0 by accident
         code = 2

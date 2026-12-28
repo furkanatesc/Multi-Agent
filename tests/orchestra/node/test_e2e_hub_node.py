@@ -1,8 +1,14 @@
-"""End to end: the real hub node router (TestClient) → ``HttpNodeTransport`` →
-``Runner`` → the real ``make_gate`` → ``ScriptedRuntime``.
+"""End to end: the real hub node router (a real uvicorn server on loopback)
+→ ``HttpNodeTransport`` → ``Runner`` → the real ``make_gate`` →
+``ScriptedRuntime``.
 
 Only the agent (scripted) and the worktrees (a directory per request) are
 doubles; every verdict comes from the hub's own ``authorize`` on Postgres.
+
+The hub runs in uvicorn on ``127.0.0.1:0`` and the node talks to it with a
+plain ``httpx.Client``, as in production: a Starlette ``TestClient`` is not
+an ``httpx.Client`` on every Starlette release (newer ones build it on
+``httpx2``), so it must never be handed to ``HttpNodeTransport``.
 """
 
 from __future__ import annotations
@@ -13,7 +19,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from src.orchestra.adapters.memory import FixedClock
@@ -40,15 +45,14 @@ from tests.orchestra.hub.node_support import (
     NODE_PREFIX,
     NODE_YAML,
     TOKEN_1,
+    live_node_server,
     make_waiter,
-    node_client,
 )
 from tests.orchestra.node.fakes import FakeWorktrees
 
 pytestmark = pytest.mark.integration
 
 P = NODE_PREFIX
-HUB_URL = "http://127.0.0.1:8000"
 RESTART = ToolCall("Bash", {"command": "systemctl restart svc-b"})
 RESTART_PLAN = (PlanStep(StepCategory.RESTART, "systemctl restart svc-b", "r"),)
 
@@ -97,22 +101,32 @@ def hub(pg_committing_engine: Engine, tmp_path: Path, services: dict[str, Path])
 
 
 @pytest.fixture
-def client(hub: Hub, pg_committing_engine: Engine) -> Iterator[TestClient]:
-    with node_client(hub, make_waiter(pg_committing_engine)) as c:
-        c.base_url = httpx.URL(HUB_URL)
+def hub_url(hub: Hub, pg_committing_engine: Engine) -> Iterator[str]:
+    with live_node_server(hub, make_waiter(pg_committing_engine)) as url:
+        yield url
+
+
+@pytest.fixture
+def client(hub_url: str) -> Iterator[httpx.Client]:
+    """The operator side (``/submit``), over HTTP against the same server."""
+    with httpx.Client(base_url=hub_url, trust_env=False, timeout=30) as c:
         yield c
 
 
 @pytest.fixture
-def transport(client: TestClient, tmp_path: Path) -> HttpNodeTransport:
+def transport(hub_url: str, tmp_path: Path) -> Iterator[HttpNodeTransport]:
     settings = NodeSettings(
         NAME="node-1",
-        HUB_URL=HUB_URL,
+        HUB_URL=hub_url,
         TOKEN=TOKEN_1,
         WORKTREE_ROOT=tmp_path,
         RUNTIME="cli",
     )
-    return HttpNodeTransport(settings, client=client)
+    t = HttpNodeTransport(settings)  # its own plain httpx.Client
+    try:
+        yield t
+    finally:
+        t.close()
 
 
 @pytest.fixture
@@ -132,7 +146,7 @@ def runner(
     return Runner(transport, agent, worktrees, make_gate, heartbeat_seconds=3600)
 
 
-def _submit(client: TestClient, key: str, to: str, body: str = "do it") -> str:
+def _submit(client: httpx.Client, key: str, to: str, body: str = "do it") -> str:
     resp = client.post(
         f"{P}/submit",
         headers=N1,
@@ -173,7 +187,7 @@ def _claim(transport: HttpNodeTransport, rid: str) -> Claim:
 
 def test_approved_plan_absolute_edit_and_spaced_command_are_allowed(
     hub: Hub,
-    client: TestClient,
+    client: httpx.Client,
     transport: HttpNodeTransport,
     runner: Runner,
     agent: _Agent,
@@ -230,7 +244,7 @@ def test_approved_plan_absolute_edit_and_spaced_command_are_allowed(
 
 def test_plan_target_outside_the_service_fails_the_plan(
     hub: Hub,
-    client: TestClient,
+    client: httpx.Client,
     transport: HttpNodeTransport,
     runner: Runner,
     agent: _Agent,
@@ -300,7 +314,7 @@ def _resume(
 
 def test_two_pending_action_approvals_on_one_service_both_resume(
     hub: Hub,
-    client: TestClient,
+    client: httpx.Client,
     transport: HttpNodeTransport,
     runner: Runner,
     agent: _Agent,

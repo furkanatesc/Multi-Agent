@@ -33,6 +33,12 @@ This file is updated at every **sprint & PR closure**.
 - Lease renewal treats a 409 `retry` as transient; ask/notify idempotency keys include the full body (context too) and, without a parent, a per-process nonce; the worktree sweep never follows links planted in the root and re-checks the path before removal; `orchestra.job_unavailable` is logged when the Job Object cannot be used; the observe hook silences logging/stdout before its lazy imports, and the hook/MCP entry points are tested not to import the app's logging under `python -I`.
 - Setup doc: dashboard references marked as P3, only the absolute `mcp_entry.py` MCP registration, the NSSM example no longer puts the token on the command line, plan runs see the uncommitted working copy while change runs start from `HEAD`, `MAX_PARALLEL` rationale, token-cap semantics, exact `read_commands`.
 
+#### Fixed (Orchestra P2 node — CI on Linux / Python 3.11)
+
+- Security: on POSIX the group SIGINT of an interrupt killed the `/bin/sh` that wrapped the PreToolUse hook (dash forks rather than execs), so the hook command exited -2, which Claude Code treats as non-blocking: the tool call in flight would have run ungated. The POSIX hook command is now `trap '' INT; exec "<python>" -I "<gate_hook.py>"` (no shell left to kill; the interpreter starts with SIGINT ignored, which CPython keeps), `gate_hook.py` ignores SIGINT/SIGBREAK as its first statements, and the runtime seals the gate server before it interrupts: from then on every `/check`, and an allow still being decided, is denied `run_interrupted` (listed as `<tool>:run_interrupted` in the failure reason), such a run is never `done`, and a successful tool result after the stop for a call the gate never allowed ends the run `error: gate_bypassed`. The Windows hook command is unchanged.
+- Gate: a backslash is a path separator on every OS (on POSIX it was a filename character, so `..\a.py` named a file inside cwd); Edit/Read/Glob/Grep/LS containment and `normalize_plan` share the one rule.
+- Tests: OS-neutral service paths in the runner tests; the hub/node end-to-end test runs the hub in a real uvicorn server on loopback and gives `HttpNodeTransport` a plain `httpx.Client` (newer Starlette builds `TestClient` on `httpx2`).
+
 #### Known limitations (Orchestra P2 node)
 
 - Under the `automatic` policy a reworded restart/deploy/send command that matches no `action_commands` glob runs as a plain command (P0 design); use `approved` where that matters.
@@ -45,6 +51,7 @@ This file is updated at every **sprint & PR closure**.
 - A hub allow that arrives after the node's 4 s `authorize` budget is discarded (the agent is denied), but it may already have consumed a one-shot action approval; the operator then re-approves.
 - Migration `004_orchestra_node` was edited in place before release: a database already at 004 needs `alembic downgrade 003_orchestra` and then `alembic upgrade head`.
 - NSSM: a later `nssm set … AppEnvironmentExtra` replaces the whole environment list, including the token.
+- POSIX: a SIGINT that reaches the hook's `/bin/sh` in the instant before it runs `trap` still kills that shell (exit -2, non-blocking). The gate server is already sealed by then, so the gate never allows that call; if the tool still runs, its successful result ends the run `gate_bypassed`, but the tool will already have run once. The POSIX path has been exercised on Linux CI only, not against a live `claude` on Linux.
 
 #### Added (Orchestra P1 hub)
 

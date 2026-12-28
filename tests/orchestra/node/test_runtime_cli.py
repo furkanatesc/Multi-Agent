@@ -397,8 +397,56 @@ def test_gate_pending_interrupts_promptly(env: Env) -> None:
     t0 = time.monotonic()
     res = env.runtime().run(env.spec(gate), lambda u: gate.pending() is None)
     assert res.outcome == "interrupted"
+    # The group interrupt reaches the hook while it is deciding. On POSIX the
+    # hook command once ran under a forking /bin/sh that died of the SIGINT
+    # (-2: Claude Code would run the tool); it must be a blocking 2 everywhere.
     assert env.seen()["hooks"][0]["code"] == 2
     assert time.monotonic() - t0 < 20
+
+
+def test_checks_after_the_interrupt_are_denied_and_never_done(env: Env) -> None:
+    """Once the runtime stops the run, no allow leaves the gate server: a
+    hook that runs after the interrupt is denied ``run_interrupted`` without
+    asking the gate, and the run is interrupted, not done."""
+    gate = Gate()  # would allow everything
+    env.play(
+        [
+            {"emit": assistant("m1", U1)},  # on_usage -> False: stop
+            {"wait": 1.5},  # signal ignored: a plain sleep while the node stops
+            {
+                "hook": {"tool_name": "Bash", "tool_input": {"command": "x"}},
+                "id": "late",
+            },
+            {"emit": result()},
+        ],
+        ignore_signal=True,
+    )
+    res = env.runtime(grace_seconds=5.0).run(env.spec(gate), lambda u: False)
+    assert res.outcome == "interrupted"
+    assert res.interrupted_checks == ("Bash",)
+    hook = env.seen()["hooks"][0]
+    assert hook["code"] == 2
+    decision = json.loads(hook["stdout"])["hookSpecificOutput"]
+    assert decision["permissionDecisionReason"] == "run_interrupted"
+    assert gate.calls == []  # the gate (and the hub) were never asked
+
+
+def test_tool_result_without_allow_after_the_stop_is_a_bypass(env: Env) -> None:
+    """A hook the interrupt killed fails open (any exit but 2): the tool's
+    successful result after the stop ends the run gate_bypassed."""
+    ran = {
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "never-allowed"}],
+        },
+    }
+    env.play(
+        [{"emit": assistant("m1", U1)}, {"emit": ran}, {"emit": result()}],
+        ignore_signal=True,
+    )
+    res = env.runtime(grace_seconds=5.0).run(env.spec(), lambda u: False)
+    assert res.outcome == "error" and res.error == "gate_bypassed"
 
 
 def test_cli_without_setting_sources_fails_closed(
@@ -417,12 +465,64 @@ def test_missing_claude_is_a_config_error(env: Env, tmp_path: Path) -> None:
         ClaudeCliRuntime(s, T())
 
 
-def test_hook_command_quotes_and_refuses_unsafe_paths() -> None:
-    cmd = hook_command(r"C:\Program Files\Py\python.exe", r"C:\x y\gate_hook.py")
+@pytest.mark.parametrize("posix", [False, True])
+def test_hook_command_quotes_and_refuses_unsafe_paths(posix: bool) -> None:
+    cmd = hook_command(
+        r"C:\Program Files\Py\python.exe", r"C:\x y\gate_hook.py", posix=False
+    )
     assert cmd == '"C:/Program Files/Py/python.exe" -I "C:/x y/gate_hook.py"'
     for bad in ('C:\\a"b\\py.exe', "C:/$x/py", "C:/%x%/py", "C:/a`b/py", "C:/a!b"):
         with pytest.raises(ConfigError):
-            hook_command(bad, "C:/h.py")
+            hook_command(bad, "C:/h.py", posix=posix)
+    posix_bad = ("/a\\b/py",) if posix else ()  # Windows: a separator
+    for bad in ("/usr/$x/py", "/a`b/py", '/a"b/py', "/a\nb/py", *posix_bad):
+        with pytest.raises(ConfigError):
+            hook_command(bad, "/h.py", posix=posix)
+
+
+def test_posix_hook_command_execs_with_sigint_ignored() -> None:
+    """POSIX: no shell process may sit between the group SIGINT and the hook
+    (dash forks; the shell's own death was reported as -2, a non-blocking
+    hook error), and the interpreter starts with SIGINT already ignored."""
+    cmd = hook_command("/usr/bin/python3", "/opt/x y/gate_hook.py", posix=True)
+    assert cmd == 'trap \'\' INT; exec "/usr/bin/python3" -I "/opt/x y/gate_hook.py"'
+
+
+def test_hook_command_defaults_to_the_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.orchestra.node import cli_config
+
+    monkeypatch.setattr(cli_config.sys, "platform", "linux")
+    assert hook_command("/p", "/h.py").startswith("trap '' INT; exec ")
+    monkeypatch.setattr(cli_config.sys, "platform", "win32")
+    assert hook_command("C:/p", "C:/h.py") == '"C:/p" -I "C:/h.py"'
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and signals")
+def test_posix_hook_survives_a_group_sigint_while_starting(tmp_path: Path) -> None:
+    """The real hook command through the real /bin/sh, with SIGINT sent to
+    its process group right away (the interpreter is still starting): the
+    exit code is a blocking 2, never -2 (the hook denies: no gate env)."""
+    import signal
+    import subprocess
+
+    from src.orchestra.node import gate_hook
+
+    cmd = hook_command(sys.executable, str(Path(gate_hook.__file__).resolve()))
+    for _ in range(5):
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", cmd],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            env={"PATH": os.environ.get("PATH", "")},
+        )
+        time.sleep(0.05)  # past the shell's trap, inside interpreter start-up
+        os.killpg(proc.pid, signal.SIGINT)
+        out, _ = proc.communicate(b"{}", timeout=30)
+        assert proc.returncode == 2, (proc.returncode, out)
 
 
 def test_result_type_is_runresult(env: Env) -> None:
@@ -654,3 +754,33 @@ def test_runner_lists_unmatched_checks_with_denials() -> None:
 
     res = RunResult("", Usage(), "", "error", None, "", "x", ("Bash",))
     assert _denials(G(), res) == [("Edit", "outside_cwd"), ("Bash", "unmatched_check")]
+
+
+def test_runner_lists_interrupted_checks_with_denials() -> None:
+    from src.orchestra.node.runner import _denials
+
+    res = RunResult("", Usage(), "", "interrupted", None, "", "", ("Read",), ("Edit",))
+    assert _denials(Gate(), res) == [
+        ("Read", "unmatched_check"),
+        ("Edit", "run_interrupted"),
+    ]
+
+
+def test_hook_shells_per_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The preflight runs the hook command through every shell Claude Code
+    may use: /bin/sh on POSIX (where the command execs the interpreter);
+    cmd (and Git Bash when present) on Windows, with the command unchanged."""
+    from src.orchestra.node import cli_config
+
+    monkeypatch.setattr(cli_config.sys, "platform", "linux")
+    cmd = hook_command("/usr/bin/python3", "/opt/gate_hook.py")
+    assert cli_config.hook_shells(cmd) == [["/bin/sh", "-c", cmd]]
+    monkeypatch.setattr(cli_config.sys, "platform", "win32")
+    monkeypatch.setattr(cli_config, "_git_bash", lambda: "C:/Git/bin/bash.exe")
+    monkeypatch.setenv("COMSPEC", "C:/Windows/System32/cmd.exe")
+    win = hook_command("C:/Py/python.exe", "C:/x/gate_hook.py")
+    assert "exec" not in win and "trap" not in win
+    assert cli_config.hook_shells(win) == [
+        f'"C:/Windows/System32/cmd.exe" /d /s /c "{win}"',
+        ["C:/Git/bin/bash.exe", "-c", win],
+    ]

@@ -33,12 +33,18 @@ per-run gate key, and are deleted after the run. Hook and MCP commands are
 ``sys.executable -I <absolute script>``; no ``PYTHONPATH``.
 
 Interrupts: ``on_usage`` is called after every assistant message, tool round
-and gate pending verdict; on False (or the wall-clock limit) the process
-group gets CTRL_BREAK / SIGINT, then after ``grace_seconds`` the whole tree is
-killed. The tree is a Windows Job Object (kill-on-close) or a POSIX process
-group, so orphans die with it. Once ``claude`` itself has exited, the stream
-is drained for ``exit_drain_seconds`` (an orphan may keep stdout open), then
-the tree is killed and the run ends; a ``result`` already read decides it.
+and gate pending verdict; on False (or the wall-clock limit) the gate server
+is sealed (no allow leaves it any more: every later check, and one still
+being decided, is denied ``run_interrupted``), then the process group gets
+CTRL_BREAK / SIGINT, then after ``grace_seconds`` the whole tree is killed.
+A stopped run is never ``done`` when a check was denied that way, and a
+successful tool result after the stop for a call the gate never allowed
+(a hook the interrupt killed: Claude Code runs the tool on any hook exit but
+2) ends the run ``error: gate_bypassed``. The tree is a Windows Job Object
+(kill-on-close) or a POSIX process group, so orphans die with it. Once
+``claude`` itself has exited, the stream is drained for
+``exit_drain_seconds`` (an orphan may keep stdout open), then the tree is
+killed and the run ends; a ``result`` already read decides it.
 Pipes are never closed under the reader thread. Gate checks that match no
 tool call of the stream are reported as ``unmatched_checks``. Nothing from
 the stream, the prompt or tool inputs is ever logged.
@@ -257,6 +263,7 @@ class ClaudeCliRuntime:
         writer.start()
         reader.start()
         stopped: str | None = None  # "interrupt" | "wall_clock" | "gate_bypassed"
+        late_bypass = False  # a tool ran without an allow after the stop
         stop_at = 0.0
         killed = False
         exited_at: float | None = None
@@ -266,7 +273,7 @@ class ClaudeCliRuntime:
                 now = self._clock()
                 if stopped is None and now >= deadline:
                     stopped, stop_at = "wall_clock", now
-                    tree.interrupt()
+                    _stop(server, tree)
                 if stopped is not None and not killed and now >= stop_at + self._grace:
                     tree.kill()
                     killed = True
@@ -288,15 +295,17 @@ class ClaudeCliRuntime:
                     assert isinstance(item, bytes)
                     kind = state.feed(item)
                 if stopped is not None:
+                    if kind == "user" and _ran_unallowed(state, server):
+                        late_bypass = True
                     continue
                 if kind == "user" and _bypassed(state, server):
                     stopped, stop_at = "gate_bypassed", self._clock()
-                    tree.interrupt()
+                    _stop(server, tree)
                 elif kind in ("assistant", "user", "pending") and not on_usage(
                     state.cumulative()
                 ):
                     stopped, stop_at = "interrupt", self._clock()
-                    tree.interrupt()
+                    _stop(server, tree)
             try:
                 rc = proc.wait(timeout=max(0.5, self._grace))
             except subprocess.TimeoutExpired:
@@ -306,6 +315,8 @@ class ClaudeCliRuntime:
             tree.close()  # kills what is left of the tree, orphans included
             writer.join(timeout=5)
             reader.join(timeout=2)
+        if late_bypass:
+            stopped = "gate_bypassed"
         return self._outcome(spec, server, state, stopped, rc)
 
     def _outcome(
@@ -333,13 +344,21 @@ class ClaudeCliRuntime:
                 request_id=spec.request_id,
                 count=len(unmatched),
             )
+        interrupted = server.interrupted_checks()
+        if interrupted:
+            logger.warning(
+                "orchestra.cli_interrupted_checks",
+                request_id=spec.request_id,
+                count=len(interrupted),
+            )
         plan = server.plan()
         if stopped == "gate_bypassed":
-            return _result(state, "error", "gate_bypassed", unmatched)
+            return _result(state, "error", "gate_bypassed", unmatched, interrupted)
         if stopped == "wall_clock" and state.result is None:
-            return _result(state, "error", "wall_clock_timeout", unmatched)
-        if stopped == "interrupt":
-            return _result(state, "interrupted", "", unmatched)
+            return _result(state, "error", "wall_clock_timeout", unmatched, interrupted)
+        if stopped == "interrupt" or interrupted:
+            # a call denied because the run was stopping: never "done"
+            return _result(state, "interrupted", "", unmatched, interrupted)
         if state.result is None:
             return _result(
                 state, "error", f"exit_{rc}" if rc else "no_result", unmatched
@@ -366,6 +385,23 @@ def _bypassed(state: StreamState, server: GateServer) -> bool:
     )
 
 
+def _stop(server: GateServer, tree: ProcessTree) -> None:
+    """Seal the gate server first, then interrupt the process group: a hook
+    the interrupt reaches can then only ever have been told "deny"."""
+    server.seal()
+    tree.interrupt()
+
+
+def _ran_unallowed(state: StreamState, server: GateServer) -> bool:
+    """After the stop: a successful tool result for a call the gate never
+    allowed (denied, interrupted or never checked): its hook failed open."""
+    allowed = server.allowed_ids()
+    return any(
+        not is_error and use_id not in allowed
+        for use_id, is_error in state.take_tool_results()
+    )
+
+
 def _write_prompt(stdin: IO[bytes], prompt: str) -> None:
     try:
         stdin.write(prompt.encode("utf-8"))
@@ -383,6 +419,7 @@ def _result(
     outcome: Outcome,
     error: str,
     unmatched: tuple[str, ...] = (),
+    interrupted: tuple[str, ...] = (),
 ) -> RunResult:
     return RunResult(
         text="",
@@ -393,6 +430,7 @@ def _result(
         risk_notes="",
         error=error,
         unmatched_checks=unmatched,
+        interrupted_checks=interrupted,
     )
 
 

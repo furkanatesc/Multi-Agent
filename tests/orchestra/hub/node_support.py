@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import socket
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -105,6 +108,46 @@ def make_node_app(hub: Hub, waiter: QueueWaiter) -> FastAPI:
     app = FastAPI(lifespan=lifespan)
     app.include_router(build_node_router(hub, waiter), prefix=NODE_PREFIX)
     return app
+
+
+@contextmanager
+def live_node_server(hub: Hub, waiter: QueueWaiter) -> Iterator[str]:
+    """The node app (same router, Hub and waiter as :func:`node_client`) in a
+    real uvicorn server on ``127.0.0.1``, on a background thread; yields its
+    base URL. For clients that must be a real ``httpx.Client`` (the node's
+    ``HttpNodeTransport``): a Starlette ``TestClient`` is built on
+    ``httpx2`` in newer Starlette releases and is not one."""
+    import uvicorn
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    config = uvicorn.Config(
+        make_node_app(hub, waiter),
+        log_level="warning",
+        access_log=False,
+        lifespan="on",
+        ws="none",
+    )
+    server = uvicorn.Server(config)
+    thread = threading.Thread(
+        target=server.run,
+        kwargs={"sockets": [sock]},
+        name="orchestra-test-hub",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("uvicorn test server did not start")
+            time.sleep(0.02)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=30)
+        sock.close()
 
 
 def make_waiter(engine: Engine) -> QueueWaiter:

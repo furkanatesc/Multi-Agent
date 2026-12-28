@@ -34,6 +34,7 @@ _STRIPPED_ENV = frozenset(
 )
 _UNSAFE_IN_COMMAND = re.compile(r"[\"$`%!\\\r\n\x00]")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+_POSIX_HOOK_PREFIX = "trap '' INT; exec "
 
 
 def child_env(
@@ -55,18 +56,35 @@ def child_env(
     return out
 
 
-def hook_command(python: str, script: str) -> str:
-    """``"<python>" -I "<script>"`` with forward slashes, the same under sh,
-    bash and cmd. A path holding a quote, ``$``, a backtick, ``%``, ``!``, a
-    backslash (after conversion) or a line break is refused (ConfigError)."""
+def hook_command(python: str, script: str, *, posix: bool | None = None) -> str:
+    """The PreToolUse hook command line; `posix` defaults to "not Windows".
+
+    Windows: ``"<python>" -I "<script>"`` with forward slashes, the same
+    under cmd and Git Bash.
+
+    POSIX: ``trap '' INT; exec "<python>" -I "<script>"``. The runtime
+    interrupts the whole process group with SIGINT, possibly while a hook is
+    deciding. ``/bin/sh -c`` (dash) forks the interpreter instead of
+    replacing itself, so the *shell* died of that SIGINT and the hook command
+    exited -2, which Claude Code treats as a non-blocking error: the tool
+    call would run ungated. ``exec`` leaves no shell between the signal and
+    the hook; ``trap ''`` makes SIGINT ignored before the exec, and CPython
+    keeps an inherited SIG_IGN, so even an interpreter still starting up
+    cannot be killed by it (``gate_hook`` also ignores it first thing).
+
+    A path holding a quote, ``$``, a backtick, ``%``, ``!``, a backslash
+    (after conversion) or a line break is refused (ConfigError)."""
+    if posix is None:
+        posix = sys.platform != "win32"
     parts = []
     for raw in (python, script):
-        windows = sys.platform == "win32" or _DRIVE.match(raw) is not None
+        windows = not posix or _DRIVE.match(raw) is not None
         path = raw.replace("\\", "/") if windows else raw
         if not path or _UNSAFE_IN_COMMAND.search(path):
             raise ConfigError("interpreter or hook path is not safe in a shell command")
         parts.append(f'"{path}"')
-    return f"{parts[0]} -I {parts[1]}"
+    command = f"{parts[0]} -I {parts[1]}"
+    return f"{_POSIX_HOOK_PREFIX}{command}" if posix else command
 
 
 @dataclass(frozen=True)

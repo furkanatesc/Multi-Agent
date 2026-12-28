@@ -158,6 +158,55 @@ def test_classify_denies_paths_outside_cwd(svc: Path) -> None:
         assert got == Denied("outside_cwd"), (tool, tool_input)
 
 
+@pytest.mark.parametrize(
+    "tool, key",
+    [
+        ("Read", "file_path"),
+        ("Edit", "file_path"),
+        ("Write", "file_path"),
+        ("MultiEdit", "file_path"),
+        ("NotebookEdit", "notebook_path"),
+        ("LS", "path"),
+        ("Glob", "path"),
+        ("Grep", "path"),
+    ],
+)
+def test_backslash_is_a_separator_on_every_os(svc: Path, tool: str, key: str) -> None:
+    """On POSIX a backslash would be a filename character: ``sub\\..\\..\\x``
+    would name one odd file inside cwd. The gate treats it as a separator on
+    every OS, so this runs (and must hold) on Linux CI as well."""
+    extra: dict[str, object] = {"pattern": "*"} if tool in ("Glob", "Grep") else {}
+    for raw in ("sub\\..\\..\\x", "..\\a.py", "src\\..\\..\\svc-other\\x"):
+        got = classify(tool, {key: raw, **extra}, svc, COMMANDS)
+        assert got == Denied("outside_cwd"), (tool, raw)
+    inside = classify(tool, {key: "src\\a.py", **extra}, svc, COMMANDS)
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        assert inside == Edit("src/a.py")
+    else:
+        assert inside == Read(svc.resolve() / "src" / "a.py")
+
+
+def test_backslash_glob_patterns_are_checked_on_every_os(svc: Path) -> None:
+    for pattern in ("..\\*.py", "src\\..\\..\\*", "**\\..\\x"):
+        assert classify("Glob", {"pattern": pattern}, svc, COMMANDS) == Denied(
+            "outside_cwd"
+        ), pattern
+    assert isinstance(classify("Glob", {"pattern": "src\\*.py"}, svc, COMMANDS), Read)
+
+
+def test_plan_targets_treat_backslash_as_a_separator_on_every_os(svc: Path) -> None:
+    from src.orchestra.core.types import PlanStep
+    from src.orchestra.node.gate import normalize_plan
+    from src.orchestra.node.tools import PlanRejected
+
+    steps = (PlanStep(StepCategory.EDIT, "src\\a.py", "d"),)
+    assert normalize_plan(steps, svc) == (PlanStep(StepCategory.EDIT, "src/a.py", "d"),)
+    for raw in ("sub\\..\\..\\x", "..\\a.py"):
+        with pytest.raises(PlanRejected) as rejected:
+            normalize_plan((PlanStep(StepCategory.EDIT, raw, "d"),), svc)
+        assert rejected.value.code == "target_outside_service: 0", raw
+
+
 @win_only
 def test_classify_windows_case_and_drives(svc: Path) -> None:
     upper = str(svc / "src" / "app.py").upper()

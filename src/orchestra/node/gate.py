@@ -33,11 +33,13 @@ is denied ``pending_approval`` without calling the hub; the runner is about
 to interrupt. In the read-only profiles such a denial is a plain denial.
 Any exception, including every hub error, denies ``gate_error:<Class>``.
 
-Path containment: every path-bearing input (``file_path``, ``path``,
-``notebook_path``, Glob's ``pattern`` and Grep's ``glob`` when they look
-like a path) must resolve, with ``Path.resolve(strict=False)`` so symlinks
-are followed, inside cwd. The comparison uses path parts (``os.path.normcase``
-per part: case-insensitive on Windows), never a string prefix. UNC and
+Path containment: a backslash is a path separator on every OS (POSIX
+included, where it would otherwise be a filename character). Every
+path-bearing input (``file_path``, ``path``, ``notebook_path``, Glob's
+``pattern`` and Grep's ``glob`` when they look like a path) must resolve,
+with ``Path.resolve(strict=False)`` so symlinks are followed, inside cwd.
+The comparison uses path parts (``os.path.normcase`` per part:
+case-insensitive on Windows), never a string prefix. UNC and
 device paths (any two leading separators, ``\\\\server``, ``/\\server``,
 ``\\\\?\\``, ``\\\\.\\``, or a UNC drive), other drives and ``~`` are denied
 before any filesystem call, so no path ever makes an SMB/NTLM connection.
@@ -328,7 +330,7 @@ def _contained(raw: str, root: Path) -> Path:
         root.drive
     ):
         raise _Outside
-    candidate = Path(raw)
+    candidate = Path(_with_slashes(raw))
     if not candidate.is_absolute():
         candidate = root / candidate  # a rooted "\\x" keeps root's drive only
     try:
@@ -338,6 +340,17 @@ def _contained(raw: str, root: Path) -> Path:
     if not _inside(resolved, root):
         raise _Outside
     return resolved
+
+
+def _with_slashes(raw: str) -> str:
+    """`raw` with every backslash turned into ``/``: a separator on every OS.
+
+    On POSIX a backslash is an ordinary filename character, so ``..\\a.py``
+    would name a file inside cwd while the same input means the parent's
+    ``a.py`` on Windows. The gate must not depend on the OS it runs on, and
+    an agent-supplied backslash is never meant as part of a name, so it is a
+    separator everywhere. Windows already treats both alike: no change there."""
+    return raw.replace("\\", "/")
 
 
 def _inside(path: Path, root: Path) -> bool:

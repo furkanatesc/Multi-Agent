@@ -30,14 +30,15 @@ from src.orchestra.node.prompt import RESUME_PROMPT, build_prompt
 from src.orchestra.node.runner import Runner
 from src.orchestra.node.scripted import Script, ScriptedRuntime, ToolCall
 from tests.orchestra.node.fakes import (
+    OTHER_SVC_PATH,
     RESTART_CMD,
+    SVC_PATH,
     FakeGate,
     FakeTransport,
     FakeWorktrees,
     make_claim,
 )
 
-SVC_PATH = "C:/repos/svc-b"
 PLAN = (PlanStep(StepCategory.EDIT, "app.py", "fix"),)
 RESTART = ToolCall("Bash", {"command": RESTART_CMD}, Usage(output_tokens=10))
 
@@ -552,8 +553,11 @@ def test_plan_targets_are_normalised_against_the_service_folder(
 ) -> None:
     absolute = PlanStep(StepCategory.EDIT, SVC_PATH + "/src/app.py", "abs")
     relative = PlanStep(StepCategory.EDIT, "./src/app.py", "dup after normalising")
+    backslashed = PlanStep(
+        StepCategory.EDIT, SVC_PATH.replace("/", "\\") + "\\src\\app.py", "dup"
+    )
     spaced = PlanStep(StepCategory.COMMAND, " make   test", "t")
-    rt = ScriptedRuntime([Script(plan=(absolute, relative, spaced))])
+    rt = ScriptedRuntime([Script(plan=(absolute, relative, backslashed, spaced))])
     _runner(transport, rt, worktrees).handle(make_claim(profile="plan"))
     assert transport.last("attach_plan")["steps"] == (
         PlanStep(StepCategory.EDIT, "src/app.py", "abs"),
@@ -561,10 +565,20 @@ def test_plan_targets_are_normalised_against_the_service_folder(
     )
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        OTHER_SVC_PATH + "/app.py",  # absolute on this OS
+        "C:/repos/other/app.py",  # Windows drive path (another drive on POSIX)
+        "/repos/other/app.py",  # POSIX root (root of the drive on Windows)
+        "../other/app.py",
+        "src\\..\\..\\other\\app.py",
+    ],
+)
 def test_plan_target_outside_the_service_fails_node_side(
-    transport: FakeTransport, worktrees: FakeWorktrees
+    transport: FakeTransport, worktrees: FakeWorktrees, target: str
 ) -> None:
-    outside = PlanStep(StepCategory.EDIT, "C:/repos/other/app.py", "x")
+    outside = PlanStep(StepCategory.EDIT, target, "x")
     rt = ScriptedRuntime([Script(plan=(EDIT_A, outside), usage=RUN_USAGE)])
     _runner(transport, rt, worktrees).handle(make_claim(profile="plan"))
     assert _reports(transport) == ["fail"]

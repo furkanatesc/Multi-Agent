@@ -3,6 +3,7 @@ delegates to it (ruling R6; the real Gate arrives in Task 5) and worktrees."""
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -39,6 +40,11 @@ from src.orchestra.node.models import (
 from src.orchestra.node.ports import Delivery, GateVerdict, NodeTransport
 
 RESTART_CMD = "systemctl restart api"
+# An absolute service folder on this OS: ``C:/repos/svc-b`` is a relative
+# path on POSIX, where the node would read it (and every absolute plan target
+# under it) as something else entirely.
+SVC_PATH = "C:/repos/svc-b" if sys.platform == "win32" else "/repos/svc-b"
+OTHER_SVC_PATH = "C:/repos/other" if sys.platform == "win32" else "/repos/other"
 PER_ACTION = "per_action_approval_required"
 
 
@@ -47,7 +53,7 @@ def make_claim(
     request_id: str = "req-1",
     profile: Profile = "read",
     service: str = "svc-b",
-    path: str = "C:/repos/svc-b",
+    path: str = SVC_PATH,
     body: str = "What is the API version?",
     cap: RequestCap | None = None,
     context: ClaimContext | None = None,

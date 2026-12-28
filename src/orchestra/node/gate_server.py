@@ -32,6 +32,14 @@ and parent still fixed by the node; and submit a plan (``/plan``, plan
 profile only), the same as ``submit_plan``. It cannot reach the node token,
 ``authorize``, ``complete`` or ``fail``.
 
+``seal`` (called by the runtime right before it interrupts the agent) makes
+every later ``/check`` a denial ``run_interrupted`` without asking the gate,
+and turns an allow still being decided at that moment into the same denial:
+once the run is being stopped no allow leaves the server, even for a hook
+whose process the interrupt may kill. Those checks are listed by
+``interrupted_checks``. ``allowed_ids`` lists the ``tool_use_id`` of every
+allowed check, so the runtime can tell a tool that ran without an allow.
+
 ``close`` refuses new ``/tool`` calls at once, stops the server and waits up
 to ``CLOSE_WAIT_SECONDS`` for handlers still running.
 
@@ -68,6 +76,7 @@ from src.orchestra.node.tools import OrchestratorTools, PlanRejected, parse_plan
 _SOCKET_TIMEOUT = 15.0
 CLOSE_WAIT_SECONDS = 2.0
 PREFLIGHT_REASON = "preflight"
+RUN_INTERRUPTED = "run_interrupted"
 _MAX_TOOL_USE_ID = 200
 
 
@@ -103,6 +112,9 @@ class GateServer:
         self._plan: tuple[tuple[PlanStep, ...], str] | None = None
         self._checked: set[str] = set()
         self._records: list[tuple[str, str]] = []
+        self._allowed: set[str] = set()
+        self._sealed = False
+        self._interrupted: list[str] = []
         self.preflight_id = "orchestra-preflight-" + secrets.token_hex(16)
         self._closing = False
         self._in_flight = 0
@@ -173,6 +185,22 @@ class GateServer:
         with self._lock:
             return list(self._records)
 
+    def allowed_ids(self) -> set[str]:
+        """``tool_use_id`` of every check answered with an allow."""
+        with self._lock:
+            return set(self._allowed)
+
+    def seal(self) -> None:
+        """From now on every ``/check`` is denied ``run_interrupted``,
+        including one whose decision is still running (see the module doc)."""
+        with self._lock:
+            self._sealed = True
+
+    def interrupted_checks(self) -> tuple[str, ...]:
+        """Tools of the checks denied ``run_interrupted``, in order."""
+        with self._lock:
+            return tuple(self._interrupted)
+
     def enter(self) -> None:
         with self._lock:
             self._in_flight += 1
@@ -216,11 +244,21 @@ class GateServer:
             if valid_id:
                 self._checked.add(valid_id)
             self._records.append((valid_id, tool[:100]))
+            if self._sealed:
+                self._interrupted.append(tool[:100])
+                return {"allow": False, "reason": RUN_INTERRUPTED}
         verdict = self._gate.check(tool, tool_input)
         if verdict.pending != "none" and self._on_pending is not None:
             self._on_pending()
-        allow = verdict.allow is True
-        return {"allow": allow, "reason": str(verdict.reason)}
+        allow, reason = verdict.allow is True, str(verdict.reason)
+        with self._lock:
+            if allow and self._sealed:
+                # sealed while the gate decided: never hand out this allow
+                self._interrupted.append(tool[:100])
+                allow, reason = False, RUN_INTERRUPTED
+            if allow and valid_id:
+                self._allowed.add(valid_id)
+        return {"allow": allow, "reason": reason}
 
     def _submit_plan(self, body: Mapping[str, Any]) -> dict[str, Any]:
         if not self._plan_enabled:

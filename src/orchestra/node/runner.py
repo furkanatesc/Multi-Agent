@@ -112,8 +112,12 @@ class _RunWatch:
 
 
 def _denials(gate: GatePort, result: RunResult) -> list[tuple[str, str]]:
-    """The gate's denials plus the run's unmatched gate checks."""
-    return [*gate.denials, *((t, "unmatched_check") for t in result.unmatched_checks)]
+    """The gate's denials plus the run's unmatched and interrupted checks."""
+    return [
+        *gate.denials,
+        *((t, "unmatched_check") for t in result.unmatched_checks),
+        *((t, "run_interrupted") for t in result.interrupted_checks),
+    ]
 
 
 class Runner:

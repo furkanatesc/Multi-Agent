@@ -406,3 +406,69 @@ def test_close_wait_is_bounded() -> None:
     tools.release.set()
     t.join(5)
     assert 1.5 < took < 4
+
+
+# -- sealing (the runtime is stopping the run) ------------------------------------
+
+
+def test_sealed_server_denies_every_check_without_asking_the_gate() -> None:
+    gate = PendingGate()
+    with GateServer(gate, None) as srv:
+        body = {"tool_name": "Read", "tool_input": {}, "tool_use_id": "t1"}
+        assert post(srv, "/check", body) == (200, {"allow": True, "reason": ""})
+        assert srv.allowed_ids() == {"t1"}
+        srv.seal()
+        late = {"tool_name": "Bash", "tool_input": {}, "tool_use_id": "t2"}
+        status, doc = post(srv, "/check", late)
+        assert status == 200 and doc == {"allow": False, "reason": "run_interrupted"}
+        assert gate.calls == ["Read"]  # never asked after the seal
+        assert srv.interrupted_checks() == ("Bash",)
+        assert srv.allowed_ids() == {"t1"}
+        assert "t2" in srv.checked_ids()
+
+
+def test_allow_decided_while_sealing_is_turned_into_a_denial() -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowGate(PendingGate):
+        def check(self, tool: str, tool_input: Mapping[str, object]) -> GateVerdict:
+            entered.set()
+            release.wait(5)
+            return super().check(tool, tool_input)
+
+    with GateServer(SlowGate(), None) as srv:
+        got: list[tuple[int, Any]] = []
+        body = {"tool_name": "Edit", "tool_input": {}, "tool_use_id": "t1"}
+        worker = threading.Thread(target=lambda: got.append(post(srv, "/check", body)))
+        worker.start()
+        assert entered.wait(5)
+        srv.seal()  # the interrupt lands while the gate is still deciding
+        release.set()
+        worker.join(10)
+        assert got == [(200, {"allow": False, "reason": "run_interrupted"})]
+        assert srv.interrupted_checks() == ("Edit",)
+        assert srv.allowed_ids() == set()
+
+
+def test_denial_decided_while_sealing_keeps_its_reason() -> None:
+    """A pending denial (the very check that makes the runtime interrupt)
+    keeps its own reason; only allows are overridden."""
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowPending(PendingGate):
+        def check(self, tool: str, tool_input: Mapping[str, object]) -> GateVerdict:
+            entered.set()
+            release.wait(5)
+            return super().check(tool, tool_input)
+
+    with GateServer(SlowPending(pending=True), None) as srv:
+        got: list[tuple[int, Any]] = []
+        body = {"tool_name": "Bash", "tool_input": {}}
+        worker = threading.Thread(target=lambda: got.append(post(srv, "/check", body)))
+        worker.start()
+        assert entered.wait(5)
+        srv.seal()
+        release.set()
+        worker.join(10)
+        assert got == [(200, {"allow": False, "reason": "per_action"})]
+        assert srv.interrupted_checks() == ()

@@ -273,7 +273,11 @@ class RunResult:
     ``unmatched_checks`` names the tools of gate checks that matched no tool
     call of the agent's stream (e.g. a shell command of the agent calling the
     gate server with the per-run key); the runner lists them with the denials
-    as ``<tool>:unmatched_check``."""
+    as ``<tool>:unmatched_check``.
+
+    ``interrupted_checks`` names the tools of gate checks denied because the
+    runtime was already stopping the run (``run_interrupted``); the runner
+    lists them with the denials as ``<tool>:run_interrupted``."""
 
     text: str
     usage: Usage
@@ -283,6 +287,7 @@ class RunResult:
     risk_notes: str
     error: str = ""
     unmatched_checks: tuple[str, ...] = ()
+    interrupted_checks: tuple[str, ...] = ()
 
 
 class AgentRuntime(Protocol):
