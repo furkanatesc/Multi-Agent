@@ -264,7 +264,7 @@ def test_classify_edits_are_posix_relative(svc: Path) -> None:
     assert got == Edit("src/app.py")
     assert classify(
         "Write", {"file_path": "src\\new\\b.py", "content": ""}, svc, COMMANDS
-    ) == (Edit("src/new/b.py") if WINDOWS else Edit("src\\new\\b.py"))
+    ) == Edit("src/new/b.py")  # `\` is a separator on every OS
     assert classify(
         "NotebookEdit", {"notebook_path": "n.ipynb"}, svc, COMMANDS
     ) == Edit("n.ipynb")
