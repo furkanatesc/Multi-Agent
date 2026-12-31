@@ -11,13 +11,14 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Table, func, or_, select
+from sqlalchemy import Table, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from src.orchestra.adapters.postgres._mapping import usage_from_json
 from src.orchestra.adapters.postgres.approvals import PgApprovals
-from src.orchestra.adapters.postgres.knowledge import PgKnowledge
+from src.orchestra.adapters.postgres.knowledge import PgKnowledge, decision_from_row
 from src.orchestra.adapters.postgres.models import (
+    DecisionRow,
     NodeRow,
     ReplyRow,
     RequestRow,
@@ -37,6 +38,11 @@ from src.orchestra.core.types import (
 )
 
 _REQ = cast(Table, RequestRow.__table__)
+# Mirrors PgQueue's claim filter: only never-claimed rows are claimable (an
+# ended lease is reaped, never handed out again).
+_CLAIMABLE = text(
+    "SELECT 1 FROM orchestra_queue WHERE node = :node AND claimed_at IS NULL LIMIT 1"
+)
 
 
 def day_start(day: date) -> datetime:
@@ -101,6 +107,10 @@ class HubQueries:
         rows = self._s.execute(stmt.limit(limit)).mappings()
         return [request_from_row(m) for m in rows]
 
+    def has_claimable(self, node: str) -> bool:
+        """Whether `node` has a queue entry a claim could take (no row lock)."""
+        return self._s.execute(_CLAIMABLE, {"node": node}).first() is not None
+
     def approvals_for(self, subject_id: str) -> list[Approval]:
         return PgApprovals(self._s).approvals_for(subject_id)
 
@@ -113,6 +123,21 @@ class HubQueries:
 
     def decisions(self, scope: str | None = None) -> list[DecisionRecord]:
         return PgKnowledge(self._s).decisions(scope)
+
+    def contract(self, contract_id: str) -> Contract | None:
+        return PgKnowledge(self._s).get_contract(contract_id)
+
+    def decisions_for(self, service: ServiceName, limit: int) -> list[DecisionRecord]:
+        """The last `limit` decisions scoped to `service` or recorded by it
+        (source ``service:<name>``), oldest first."""
+        d = DecisionRow
+        stmt = (
+            select(d)
+            .where(or_(d.scope == service, d.source == f"service:{service}"))
+            .order_by(d.created_at.desc(), d.id.desc())
+            .limit(limit)
+        )
+        return [decision_from_row(r) for r in reversed(self._s.scalars(stmt).all())]
 
     def tiles(self, now: datetime) -> Tiles:
         today = now.astimezone(UTC).date()

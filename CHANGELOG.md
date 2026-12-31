@@ -8,6 +8,51 @@ This file is updated at every **sprint & PR closure**.
 
 ## [Unreleased]
 
+#### Added (Orchestra P2 node)
+
+- Core contract for P2: one-shot per-action approvals, `escalate_to_plan`, per-request token/USD caps (R2 of the P1 plan), agent sessions and `prepare`/`store` memory ingest; contract updates use optimistic concurrency (`row_version`); `PgRequests.add` maps the idempotency unique index to `DuplicateIdempotencyKey` and `add_reply` tells duplicate (23505) from unknown request (23503). Migration `004_orchestra_node` (agent sessions, node capabilities, contract `row_version`).
+- Config: `NodeCfg.token_sha256` (the hub stores only the token's SHA-256), per-service `read_commands`, `action_commands` (restart/deploy/send) and `automatic_actions`, per-request caps in `BudgetCfg`.
+- Node-facing hub API under `/api/orchestra/node` (bearer token per node, scoped to the node's own services): heartbeat, long-poll `claim` (LISTEN `orchestra_queue` through `QueueWaiter`, polling fallback), lease, plan, authorize, action-approval, escalate, complete, fail, submit, request/service/memory reads, decisions, contracts, `/docs`, `/external` and `/worktree-notice`. `GET /services` also returns the `docs` globs for the node's own services (never for foreign ones). Memory ingest runs outside the write unit of work and a failed ingest never fails the node's call.
+- Node daemon `python -m src.orchestra.node` (`ORCHESTRA_NODE_*`, extra `[node]`): settings that fail closed (private-LAN hub URL, token length), `HttpNodeTransport` (only a 409 `{"error": "retry"}` is retried, up to twice; `authorize` has a 4 s total budget below the 5 s hook budget and discards a late verdict), a worker (heartbeat, `MAX_PARALLEL` claim loops, per-service lock, lease keeper, backoff), and a runner that plans, escalates, requests one-shot action approval and reports usage.
+- Permission gate (PreToolUse, fail-closed): per-service `read_commands` / `action_commands` globs, no unsafe shell characters, glob braces and UNC paths refused; the loopback gate server and the MCP tool relay run per run.
+- Git worktrees for `change` runs with a trust model: trusted git dir, tamper checks, gitlinks and any link/junction in the tree refuse delivery, `find`/`discard`, a stamped lifecycle and an hourly sweep that warns and removes stale worktrees (`post_worktree_notice`).
+- `orchestrator` MCP tools (`ask`, `notify`, `request_change`, `handoff`, `search_memory`, `record_decision`, `propose_contract`, `submit_plan`) in stdio and in-process form; in a node run they are relayed to the node's gate server, so the node token is never in the agent's environment.
+- Agent runtimes: headless Claude Code CLI (subscription; Windows Job Object, bounded drain, hook preflight, required flags `--setting-sources` / `--strict-mcp-config` checked at startup) and Agent SDK (API key). The node scrubs `ORCHESTRA_NODE_TOKEN` (and for `cli` the Anthropic keys) from its own environment after loading settings.
+- Observe hook (`observe_hook.py`, user scope, N6): reports `SendMessage` and `<cross-session-message>` traffic as metadata only (service, target label, direction, time, length, SHA-256), never the body; always exits 0, silent, 3 s budget.
+- Doc watcher: posts changed docs of the node's own services (globs under the service path, no links, no `.git`, at most 1 MB, UTF-8, every 300 s) to the hub memory; runs in the worker next to the worktree sweep.
+- Docs: `docs/orchestra-node-setup.md` (Turkish): install, env vars, token and its SHA-256, `cli` vs `sdk`, MCP and hook registration, Windows service, and the security notes (separate OS user on critical hosts, exact `read_commands`, `automatic` policy and worktree link limitations).
+
+#### Fixed (Orchestra P2 node — final whole-branch review)
+
+- Approved plans no longer deny every planned edit: `submit_plan` (gate server `/plan`, SDK sink, runner backstop; one shared `gate.normalize_plan`) turns EDIT targets into POSIX paths relative to the planning cwd with the gate's own containment rules and normalises command targets; a target outside the service, a UNC/device path or unsafe characters rejects the plan (`error: target_outside_service: <i>`). The prompt and tool descriptions ask for repo-relative paths and commands exactly as run. End-to-end test: real hub router → `HttpNodeTransport` → `Runner` → `make_gate`.
+- A second pending action approval on the same service now resumes too: agent sessions are keyed by `(service, request_id)` (migration `004` edited in place; it was unreleased). A fresh change claim that finds a kept worktree for its request reuses it with a fresh prompt.
+- `GitWorktrees.create` refuses a service that is not its repository's root (`git rev-parse --show-prefix` non-empty → `service_not_repo_root`), before creating anything.
+- Default `ORCHESTRA_NODE_MAX_PARALLEL` is 2, so a same-node `ask` can be answered mid-run.
+- Token caps (per request and daily) count input + output tokens only (`Usage.capped_tokens`); cache tokens are still recorded and shown. USD caps unchanged.
+- `read_commands` must be exact strings (the hub refuses `*`, `?`, `[`): they bypass path containment. The example lists exact commands. Two nodes sharing a `token_sha256` are a `ConfigError`.
+- Lease renewal treats a 409 `retry` as transient; ask/notify idempotency keys include the full body (context too) and, without a parent, a per-process nonce; the worktree sweep never follows links planted in the root and re-checks the path before removal; `orchestra.job_unavailable` is logged when the Job Object cannot be used; the observe hook silences logging/stdout before its lazy imports, and the hook/MCP entry points are tested not to import the app's logging under `python -I`.
+- Setup doc: dashboard references marked as P3, only the absolute `mcp_entry.py` MCP registration, the NSSM example no longer puts the token on the command line, plan runs see the uncommitted working copy while change runs start from `HEAD`, `MAX_PARALLEL` rationale, token-cap semantics, exact `read_commands`.
+
+#### Fixed (Orchestra P2 node — CI on Linux / Python 3.11)
+
+- Security: on POSIX the group SIGINT of an interrupt killed the `/bin/sh` that wrapped the PreToolUse hook (dash forks rather than execs), so the hook command exited -2, which Claude Code treats as non-blocking: the tool call in flight would have run ungated. The POSIX hook command is now `trap '' INT; exec "<python>" -I "<gate_hook.py>"` (no shell left to kill; the interpreter starts with SIGINT ignored, which CPython keeps), `gate_hook.py` ignores SIGINT/SIGBREAK as its first statements, and the runtime seals the gate server before it interrupts: from then on every `/check`, and an allow still being decided, is denied `run_interrupted` (listed as `<tool>:run_interrupted` in the failure reason), such a run is never `done`, and a successful tool result after the stop for a call the gate never allowed ends the run `error: gate_bypassed`. The Windows hook command is unchanged.
+- Gate: a backslash is a path separator on every OS (on POSIX it was a filename character, so `..\a.py` named a file inside cwd); Edit/Read/Glob/Grep/LS containment and `normalize_plan` share the one rule.
+- Tests: OS-neutral service paths in the runner tests; the hub/node end-to-end test runs the hub in a real uvicorn server on loopback and gives `HttpNodeTransport` a plain `httpx.Client` (newer Starlette builds `TestClient` on `httpx2`).
+
+#### Known limitations (Orchestra P2 node)
+
+- Under the `automatic` policy a reworded restart/deploy/send command that matches no `action_commands` glob runs as a plain command (P0 design); use `approved` where that matters.
+- A worktree containing links/junctions (e.g. pnpm/npm `node_modules`) refuses delivery.
+- The user-scope MCP server and observe hook need the node token in the interactive user's environment: any session of that user can act as the node. Do not set this up on the hospital PC; a scoped observer token (no claim rights) is planned for P3.
+- Verified 2026-12-28 with the `[node]` extra installed (mcp 2.4.1, claude-agent-sdk 0.2.205): a real stdio MCP client lists the right tools per profile, and one live `claude -p` read-only run passed on Windows (hook fired, edit denied, file unchanged). Not yet exercised live: the Agent SDK runtime (needs an API key), CTRL_BREAK interrupt + `--resume` against the real CLI.
+- `mcp` 2.x renamed `FastMCP` to `MCPServer`; the node supports both.
+- Rejecting an action approval (R2) rejects the whole request.
+- Change runs need the service `path` to be a git repository root: a service in a subfolder of a repository is refused at worktree creation (`service_not_repo_root`), because the worktree's cwd is the repository root while planning ran in the subfolder. Subfolder services are a P3 follow-on.
+- A hub allow that arrives after the node's 4 s `authorize` budget is discarded (the agent is denied), but it may already have consumed a one-shot action approval; the operator then re-approves.
+- Migration `004_orchestra_node` was edited in place before release: a database already at 004 needs `alembic downgrade 003_orchestra` and then `alembic upgrade head`.
+- NSSM: a later `nssm set … AppEnvironmentExtra` replaces the whole environment list, including the token.
+- POSIX: a SIGINT that reaches the hook's `/bin/sh` in the instant before it runs `trap` still kills that shell (exit -2, non-blocking). The gate server is already sealed by then, so the gate never allows that call; if the tool still runs, its successful result ends the run `gate_bypassed`, but the tool will already have run once. The POSIX path has been exercised on Linux CI only, not against a live `claude` on Linux.
+
 #### Added (Orchestra P1 hub)
 
 - Core contract changes: every approval records its `operator`; a separate `ApprovalStore` port; idempotency keys scoped per sender; `ConcurrentUpdate` (`concurrent_update`); queue leases (`QUEUE_LEASE = 10 min`) with `heartbeat`, and a lease that runs out fails the request with `lease_expired` instead of re-running it.

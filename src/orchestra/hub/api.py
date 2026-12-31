@@ -6,7 +6,8 @@ approvals is always ``HubSettings.OPERATOR_NAME``, never a client value.
 Each call is one unit of work: GETs and memory search use the read-only
 path (``Hub.read_only``), every mutating route the write path
 (``Hub.unit_of_work``). Errors are mapped in one place,
-:class:`_OrchestraRoute`, after the unit of work has rolled back:
+:class:`OrchestraRoute` (the node router reuses it), after the unit of work
+has rolled back:
 
 - ``UnknownService`` and ``OrchestraError("unknown_request" |
   "unknown_contract")`` -> 404;
@@ -28,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import psycopg.errors
-from fastapi import APIRouter, Depends, Query, WebSocket
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, WebSocket
 from fastapi.routing import APIRoute
 from sqlalchemy.exc import DBAPIError
 from starlette.requests import Request as HttpRequest
@@ -46,6 +47,7 @@ from src.orchestra.core.types import (
 )
 from src.orchestra.hub.auth import ApiError, make_require_operator
 from src.orchestra.hub.composition import Hub, UnitOfWork, db_error_name
+from src.orchestra.hub.ingest import ingest_contract_if_agreed
 from src.orchestra.hub.schemas import (
     ApprovalOut,
     CancelIn,
@@ -94,7 +96,7 @@ _RETRYABLE = (
 RETRY = "retry"
 
 
-class _OrchestraRoute(APIRoute):
+class OrchestraRoute(APIRoute):
     """Maps auth, domain and retryable DB errors to JSON responses (the one
     error handler)."""
 
@@ -191,11 +193,21 @@ def apply_service_patch(
     return updated
 
 
+def search_memory(hub: Hub, body: MemorySearchIn) -> MemorySearchOut:
+    """Memory search on the read path (operator and node routes alike)."""
+    with hub.read_only() as uow:
+        hits = uow.memory.search(body.q, service=body.service, kind=body.kind, k=body.k)
+    return MemorySearchOut(
+        query=hub.redactor.redact(body.q).text,
+        hits=[MemoryHitOut.from_hit(h) for h in hits],
+    )
+
+
 def build_orchestra_router(hub: Hub) -> APIRouter:
     settings = hub.settings
     operator = settings.OPERATOR_NAME
     api = APIRouter(
-        route_class=_OrchestraRoute,
+        route_class=OrchestraRoute,
         dependencies=[Depends(make_require_operator(settings))],
     )
 
@@ -286,12 +298,16 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
             return [ContractOut.from_contract(c) for c in uow.queries.contracts(name)]
 
     @api.post("/contracts/{contract_id}/decision", response_model=ContractOut)
-    def decide_contract(contract_id: str, body: ContractDecisionIn) -> ContractOut:
+    def decide_contract(
+        contract_id: str, body: ContractDecisionIn, background: BackgroundTasks
+    ) -> ContractOut:
         with hub.unit_of_work() as uow:
             moved = uow.orchestration.decide_contract(
                 contract_id, body.verdict, operator=operator, note=body.note
             )
-            return ContractOut.from_contract(moved)
+        # An agreed contract enters memory after the unit of work (it embeds).
+        background.add_task(ingest_contract_if_agreed, hub, contract_id)
+        return ContractOut.from_contract(moved)
 
     @api.get("/decisions", response_model=list[DecisionOut])
     def list_decisions(scope: str | None = None) -> list[DecisionOut]:
@@ -336,14 +352,7 @@ def build_orchestra_router(hub: Hub) -> APIRouter:
 
     @api.post("/memory/search", response_model=MemorySearchOut)
     def memory_search(body: MemorySearchIn) -> MemorySearchOut:
-        with hub.read_only() as uow:
-            hits = uow.memory.search(
-                body.q, service=body.service, kind=body.kind, k=body.k
-            )
-        return MemorySearchOut(
-            query=hub.redactor.redact(body.q).text,
-            hits=[MemoryHitOut.from_hit(h) for h in hits],
-        )
+        return search_memory(hub, body)
 
     @api.get("/overview", response_model=OverviewOut)
     def overview() -> OverviewOut:

@@ -7,6 +7,7 @@ from datetime import date, datetime
 from typing import Protocol, runtime_checkable
 
 from src.orchestra.core.types import (
+    AgentSession,
     Approval,
     Contract,
     DecisionRecord,
@@ -49,8 +50,9 @@ class RequestRepository(Protocol):
     def add(self, req: Request) -> None:
         """Store a request.
 
-        ValueError on a duplicate id or a duplicate (from_service, idempotency
-        key) pair; the same key from different senders is allowed.
+        ValueError on a duplicate id; DuplicateIdempotencyKey on a duplicate
+        (from_service, idempotency key) pair (the same key from different
+        senders is allowed).
         """
         ...
 
@@ -157,8 +159,12 @@ class ApprovalChannel(Protocol):
 class KnowledgeRepository(Protocol):
     def add_contract(self, c: Contract) -> None: ...
     def get_contract(self, id: str) -> Contract | None: ...  # noqa: A002
-    def update_contract(self, c: Contract) -> None:
-        """Replace a stored contract; raises KeyError if missing."""
+    def update_contract(self, c: Contract, expected_version: int) -> None:
+        """Replace a stored contract and increment its `row_version`.
+
+        Raises KeyError if missing, and ConcurrentUpdate if the stored
+        `row_version` is not `expected_version`.
+        """
         ...
 
     def contracts(self, name: str | None = None) -> list[Contract]: ...
@@ -170,3 +176,19 @@ class KnowledgeRepository(Protocol):
 class UsageLedger(Protocol):
     def record(self, service: ServiceName, usage: Usage, at: datetime) -> None: ...
     def total_for_day(self, service: ServiceName, day: date) -> Usage: ...
+
+
+@runtime_checkable
+class AgentSessionStore(Protocol):
+    """Agent sessions keyed by ``(service, request_id)``.
+
+    ``request_id=None`` is the service's current session (heartbeats and
+    escalations report it); a request id holds the resume ref an action
+    approval stored for that very request, so several requests of one
+    service can each wait for their own approval and resume."""
+
+    def upsert(self, s: AgentSession) -> None: ...
+    def for_node(self, node: NodeName) -> list[AgentSession]: ...
+    def get(
+        self, service: ServiceName, request_id: RequestId | None = None
+    ) -> AgentSession | None: ...

@@ -17,6 +17,7 @@ MAX_CHAIN_DEPTH = 5
 APPROVAL_TTL = timedelta(hours=24)
 QUEUE_LEASE = timedelta(minutes=10)
 WORKTREE_TTL = timedelta(days=14)
+WORKTREE_WARN_BEFORE = timedelta(days=2)
 
 
 class Policy(enum.StrEnum):
@@ -78,6 +79,13 @@ class MemoryScope(enum.StrEnum):
     EXCLUDE = "exclude"
 
 
+class AgentSessionState(enum.StrEnum):
+    STARTING = "starting"
+    IDLE = "idle"
+    BUSY = "busy"
+    STOPPED = "stopped"
+
+
 class OrchestraError(Exception):
     """Base class for Orchestra errors."""
 
@@ -98,6 +106,10 @@ class ConcurrentUpdate(OrchestraError):  # noqa: N818
     """A stored record changed since it was read (optimistic concurrency)."""
 
 
+class DuplicateIdempotencyKey(OrchestraError):  # noqa: N818
+    """A (from_service, idempotency_key) pair is already stored."""
+
+
 @dataclass(frozen=True)
 class Service:
     name: ServiceName
@@ -116,6 +128,22 @@ class Node:
     os: str
     billing: BillingMode = BillingMode.SUBSCRIPTION
     last_heartbeat: datetime | None = None
+    capabilities: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AgentSession:
+    """A node's long-lived agent session for one service."""
+
+    service: ServiceName
+    node: NodeName
+    runtime: str
+    session_ref: str
+    state: AgentSessionState
+    started_at: datetime
+    last_used_at: datetime
+    request_id: RequestId | None = None
+    schema_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -128,7 +156,17 @@ class Usage:
 
     @property
     def total_tokens(self) -> int:
+        """Every token, cache reads/writes included (recorded and shown)."""
         return self.input_tokens + self.output_tokens + self.cache_tokens
+
+    @property
+    def capped_tokens(self) -> int:
+        """The tokens that count toward token caps (per request and daily):
+        input + output only. Cache tokens stay recorded and shown but are not
+        counted: Claude Code re-reads tens of thousands of cached tokens on
+        every turn, which would trip a per-request cap after a few turns.
+        USD caps are unaffected (cache tokens are priced in ``cost_usd``)."""
+        return self.input_tokens + self.output_tokens
 
     def __add__(self, other: Usage) -> Usage:
         return Usage(
@@ -142,7 +180,9 @@ class Usage:
 
 @dataclass(frozen=True)
 class PlanStep:
-    """`target` is a file path for EDIT, otherwise the exact command text."""
+    """`target` is a POSIX path relative to the service root for EDIT
+    (``src/x.py``), otherwise the whitespace-normalised command text: the
+    form the node gate authorises (the node normalises submitted plans)."""
 
     category: StepCategory
     target: str
@@ -218,6 +258,7 @@ class Contract:
     endorsed_by: frozenset[ServiceName]
     source_request_ids: tuple[RequestId, ...]
     created_at: datetime
+    row_version: int = 0
 
 
 @dataclass(frozen=True)

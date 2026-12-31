@@ -338,9 +338,13 @@ Multi-Agent/
 |-----|--------|-------|
 | P0 Core | Saf çekirdek: domain, yaşam döngüsü, plan/aksiyon onayı, bütçe, kontrat & karar, in-memory adapter'lar | ✅ Tamamlandı (PR #19) |
 | P1 Hub | Postgres adapter'ları (koşullu update + unit of work), pgvector `MemoryStore` + yerel `Embedder`, `Redactor`, FastAPI hub API + WS, kuyruk kiralama + zaman aşımı, operatör kimliği — plan: `docs/superpowers/plans/2026-12-22-orchestra-p1-hub.md` | ✅ Tamamlandı (PR #20) |
-| P2 Node | Windows node daemon, `NodeTransport`, `AgentRuntime`, worktree yaşam döngüsü, `escalate_to_plan`, istek başına token/USD limiti (P1'den taşındı), node uç noktaları | ⏳ Planlı |
+| P2 Node | Windows node daemon, `NodeTransport`, `AgentRuntime` (abonelik → headless CLI, API → Agent SDK), PreToolUse izin kapısı, worktree yaşam döngüsü, `escalate_to_plan`, tek seferlik aksiyon onayı, istek başına token/USD limiti, `orchestrator` MCP araçları, geçiş hook'u — plan: `docs/superpowers/plans/2026-12-24-orchestra-p2-node.md` | 🔄 PR açık |
 | P3 Dashboard | Servis haritası, konuşma/trace, onaylar, politika, kullanım, hafıza araması (EVA-UI `modern`) | ⏳ Planlı |
 | P4 Pilot | Argus, YasamBildirim, YasamPanel (hastane PC'si); sonra Linux-Server ve pano repoları | ⏳ Planlı |
+
+**P3 notları (P2 final review'dan ertelenenler):**
+- **Kapsamlı gözlemci token'ı (claim hakkı yok):** kullanıcı kapsamındaki MCP sunucusu ve observe hook'u bugün node token'ını etkileşimli kullanıcının ortamında ister; o kullanıcının her oturumu node gibi davranabilir. P3: yalnız gözlem/araç kapsamlı, `claim`/rapor hakkı olmayan ayrı token. O zamana dek hastane PC'sinde kullanıcı kapsamı kurulmaz (`docs/orchestra-node-setup.md` §5).
+- `automatic` politikada yeniden ifade edilmiş restart/deploy/send komutları düz komut olarak çalışır; `node_modules` gibi link içeren worktree'ler teslim edilmez; R2 reddi isteğin tamamını reddeder — P3'te yeniden değerlendirilecek.
 
 ---
 

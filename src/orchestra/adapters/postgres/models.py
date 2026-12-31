@@ -1,8 +1,8 @@
 """SQLAlchemy models for the ``orchestra_*`` tables (Orchestra P1 hub).
 
-They live on the shared :data:`src.db.models.Base`. Migration ``003_orchestra``
-mirrors this schema by hand; keep the two in sync. Every timestamp is
-timezone-aware UTC and every stored record carries ``schema_version``.
+They live on the shared :data:`src.db.models.Base`. Migrations ``003_orchestra``
+and ``004_orchestra_node`` mirror this schema by hand; keep them in sync. Every
+timestamp is timezone-aware UTC and every stored record carries ``schema_version``.
 """
 
 from __future__ import annotations
@@ -44,6 +44,9 @@ class NodeRow(Base):
     os: Mapped[str] = mapped_column(String(64), nullable=False)
     billing: Mapped[str] = mapped_column(String(32), nullable=False)
     last_heartbeat: Mapped[Optional[datetime]] = mapped_column(_TS, nullable=True)
+    capabilities: Mapped[list[Any]] = mapped_column(
+        JsonType, nullable=False, default=list, server_default="[]"
+    )
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
@@ -175,6 +178,10 @@ class ContractRow(Base):
     endorsed_by: Mapped[list[Any]] = mapped_column(JsonType, nullable=False)
     source_request_ids: Mapped[list[Any]] = mapped_column(JsonType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(_TS, nullable=False)
+    # Optimistic-concurrency counter, bumped by every update_contract.
+    row_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
@@ -202,6 +209,27 @@ class UsageRow(Base):
     cache_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
     model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+
+
+class AgentSessionRow(Base):
+    """One row per (service, request_id); ``''`` is "no request" (the
+    service's current session), a request id holds that request's resume ref."""
+
+    __tablename__ = "orchestra_agent_sessions"
+
+    service: Mapped[str] = mapped_column(
+        String(128), ForeignKey("orchestra_services.name"), primary_key=True
+    )
+    node: Mapped[str] = mapped_column(String(128), nullable=False)
+    runtime: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    request_id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, default="", server_default=""
+    )
+    started_at: Mapped[datetime] = mapped_column(_TS, nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(_TS, nullable=False)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class MemoryRow(Base):

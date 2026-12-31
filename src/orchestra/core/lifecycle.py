@@ -19,9 +19,10 @@ ALLOWED: Mapping[RequestStatus, frozenset[RequestStatus]] = MappingProxyType(
         _S.AWAITING_APPROVAL: frozenset(
             {_S.QUEUED, _S.PLANNING, _S.REJECTED, _S.EXPIRED}
         ),
-        # AWAITING_APPROVAL mid-run is a per-action approval.
+        # AWAITING_APPROVAL mid-run is a per-action approval; PLANNING is an
+        # escalation of an automatic change to a planned run.
         _S.RUNNING: frozenset(
-            {_S.ANSWERED, _S.DELIVERED, _S.FAILED, _S.AWAITING_APPROVAL}
+            {_S.ANSWERED, _S.DELIVERED, _S.FAILED, _S.AWAITING_APPROVAL, _S.PLANNING}
         ),
         _S.ANSWERED: frozenset(),
         _S.DELIVERED: frozenset(),

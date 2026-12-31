@@ -109,7 +109,8 @@ class KnowledgeService:
         if service not in contract.parties:
             raise OrchestraError("not_a_party")
         moved = replace(contract, endorsed_by=contract.endorsed_by | {service})
-        self._knowledge.update_contract(moved)
+        self._update(contract, moved)
+        moved = self._bumped(moved)
         self._emit("contract.endorsed", moved, {"service": service})
         return moved
 
@@ -127,12 +128,13 @@ class KnowledgeService:
         else:
             raise OrchestraError("unknown_verdict")
         moved = replace(contract, status=status)
-        self._knowledge.update_contract(moved)
+        self._update(contract, moved)
+        moved = self._bumped(moved)
         if status is _C.AGREED:
             for old in self._knowledge.contracts(contract.name):
                 if old.id != contract.id and old.status is _C.AGREED:
                     older = replace(old, status=_C.SUPERSEDED)
-                    self._knowledge.update_contract(older)
+                    self._update(old, older)
                     self._emit("contract.superseded", older, {"by": contract.id})
         self._approval_store.add_approval(
             Approval(
@@ -174,6 +176,15 @@ class KnowledgeService:
             record.created_at,
         )
         return record
+
+    def _update(self, read: Contract, moved: Contract) -> None:
+        """Write `moved`, expecting the version `read` was loaded at."""
+        self._knowledge.update_contract(moved, read.row_version)
+
+    @staticmethod
+    def _bumped(c: Contract) -> Contract:
+        """`c` as stored after an update (every update increments row_version)."""
+        return replace(c, row_version=c.row_version + 1)
 
     def _get(self, contract_id: str) -> Contract:
         contract = self._knowledge.get_contract(contract_id)

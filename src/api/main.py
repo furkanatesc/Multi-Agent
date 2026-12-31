@@ -12,8 +12,10 @@ stub graph so the dashboard is demoable without API keys or Docker.
 Orchestra hub (P1): only with ``ORCHESTRA_ENABLED=true`` does
 :func:`create_app` build the hub on ``DATABASE_URL`` (its own engine, with
 SQL parameters hidden from errors and logs), seed it, mount the
-operator/dashboard API at ``/api/orchestra`` and run the sweeper every
-``ORCHESTRA_SWEEP_SECONDS`` for the app's lifetime. A bad ``orchestra.yaml``,
+operator/dashboard API at ``/api/orchestra`` and the node API at
+``/api/orchestra/node``, and run, for the app's lifetime, the sweeper every
+``ORCHESTRA_SWEEP_SECONDS`` and the ``LISTEN orchestra_queue`` waiter behind
+long-polling node claims (P2). A bad ``orchestra.yaml``,
 a blank ``ORCHESTRA_OPERATOR_NAME`` (when enabled) or any malformed
 ``ORCHESTRA_*`` variable (even when disabled, e.g. ``ORCHESTRA_ENABLED=maybe``)
 raises ``ConfigError`` here, so the process does not start.
@@ -43,6 +45,8 @@ from src.observability import metrics
 from src.observability.langsmith_tracer import configure_tracing, is_tracing_enabled
 from src.orchestra.hub.api import build_orchestra_router
 from src.orchestra.hub.composition import Hub, build_hub, hub_engine
+from src.orchestra.hub.node_api import build_node_router
+from src.orchestra.hub.queue_waiter import QueueWaiter, waiter_dsn
 from src.orchestra.hub.settings import startup_settings
 from src.orchestrator.demo import build_demo_graph
 from src.orchestrator.graph import build_graph
@@ -74,10 +78,11 @@ async def _sweep_forever(hub: Hub, interval: float) -> None:
 
 
 def _orchestra_lifespan(
-    hub: Hub,
+    hub: Hub, waiter: QueueWaiter
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await waiter.start()  # never raises on a DB outage: it retries
         task = asyncio.create_task(_sweep_forever(hub, hub.settings.SWEEP_SECONDS))
         try:
             yield
@@ -85,6 +90,7 @@ def _orchestra_lifespan(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+            await waiter.stop()
 
     return lifespan
 
@@ -109,6 +115,7 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
     """Construct and configure the FastAPI application."""
     configure_tracing()
     hub = _build_orchestra()
+    waiter = None if hub is None else QueueWaiter(waiter_dsn(hub.engine.url))
     real_graph = build_graph(checkpointer=checkpointer or get_memory_checkpointer())
     manager = RunManager()
     # Per-app map of project_id -> compiled graph (demo graphs are per-run).
@@ -118,7 +125,9 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
         title="Multi-Agent Mobile App Development System",
         description="Autonomous multi-agent pipeline API.",
         version="0.6.0",
-        lifespan=None if hub is None else _orchestra_lifespan(hub),
+        lifespan=(
+            None if hub is None or waiter is None else _orchestra_lifespan(hub, waiter)
+        ),
     )
     app.state.demo_delay = _DEFAULT_DEMO_DELAY
 
@@ -245,7 +254,12 @@ def create_app(checkpointer: Optional[Any] = None) -> FastAPI:
         )
         return {"project_id": project_id, "accepted": True}
 
-    if hub is not None:
+    if hub is not None and waiter is not None:
+        app.include_router(
+            build_node_router(hub, waiter),
+            prefix="/api/orchestra/node",
+            tags=["orchestra-node"],
+        )
         app.include_router(
             build_orchestra_router(hub), prefix="/api/orchestra", tags=["orchestra"]
         )
